@@ -168,7 +168,6 @@ function newDomainEntry(domain, extra = {}) {
     kind: 'site',
     group: '自定义',
     source: 'manual',
-    presetCf: null,
     enabled: true,
     client: null,
     trackerUrl: null,
@@ -279,7 +278,7 @@ export function getStats() {
 /**
  * 合并 qBittorrent / Transmission 解析出的 tracker 域名：
  * 已存在则刷新 lastSeenAt，本轮不再出现的 tracker 来源记录会被移除，
- * 手动与订阅来源的域名不受影响。
+ * 手动与 tracker 来源的域名不受影响。
  */
 export function mergeTrackers(list) {
   const st = getState();

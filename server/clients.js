@@ -116,54 +116,84 @@ function sessionHeaders(session, extra = {}) {
   const headers = { Referer: session.origin ?? session.base, ...extra };
   if (session.cookie) headers.Cookie = session.cookie;
   if (session.hostHeader) headers.Host = session.hostHeader;
+  if (session.authorization) headers.Authorization = session.authorization;
   return headers;
 }
 
-async function qbLogin(config, hostHeader = null) {
+function basicAuth(config) {
+  if (!config.username) return null;
+  return `Basic ${Buffer.from(`${config.username}:${config.password ?? ''}`).toString('base64')}`;
+}
+
+async function qbLogin(config, variant = {}) {
   const base = baseUrl(config.url);
-  const protocol = new URL(base).protocol;
-  const origin = hostHeader ? `${protocol}//${hostHeader}` : base;
+  const parsed = new URL(base);
+  const hostHeader = variant.hostHeader ?? null;
+  const origin = `${parsed.protocol}//${hostHeader ?? parsed.host}`;
+  const headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
+  if (!variant.noReferer) {
+    headers.Referer = origin;
+    headers.Origin = origin;
+  }
+  if (hostHeader) headers.Host = hostHeader;
+  const authorization = variant.basic ? basicAuth(config) : null;
+  if (authorization) headers.Authorization = authorization;
+
   const body = new URLSearchParams({ username: config.username ?? '', password: config.password ?? '' }).toString();
-  const res = await request(`${base}/api/v2/auth/login`, {
-    method: 'POST',
-    headers: sessionHeaders(
-      { origin, hostHeader },
-      { 'Content-Type': 'application/x-www-form-urlencoded', Origin: origin },
-    ),
-    body,
-  });
+  const res = await request(`${base}/api/v2/auth/login`, { method: 'POST', headers, body });
+  const tag = hostHeader ? `Host=${hostHeader}` : 'Host=默认';
+
   if (res.status === 401 || res.status === 403) {
+    const www = res.headers['www-authenticate'];
     throw new Error(
-      hostHeader
-        ? `qBittorrent 仍然返回 ${res.status}`
-        : `qBittorrent 返回 ${res.status}：IP 被封禁、Host header 校验不匹配，或前面有反向代理要求认证`,
+      `${tag} → HTTP ${res.status}${www ? `（WWW-Authenticate: ${www}，说明前置了 Basic 认证）` : ''}`,
     );
   }
-  if (res.status !== 200) throw new Error(`qBittorrent 登录失败（HTTP ${res.status}）`);
-  if (res.text.trim() !== 'Ok.') throw new Error('qBittorrent 登录失败：用户名或密码错误');
-  return { base, origin, hostHeader, cookie: cookieFrom(res.headers) };
+  if (res.status !== 200) throw new Error(`${tag} → 登录失败（HTTP ${res.status}）`);
+  if (res.text.trim() !== 'Ok.') throw new Error(`${tag} → 用户名或密码错误`);
+  return {
+    base,
+    origin,
+    hostHeader,
+    authorization,
+    cookie: cookieFrom(res.headers),
+  };
 }
 
 /**
- * qBittorrent 4.6+ 默认开启「Host header 校验」，用局域网 IP 访问可能被 403。
- * 这里先用原地址登录，被 403 时自动改用 localhost 作为 Host/Origin 再试一次。
+ * 兼容不同 qB 部署：直接访问、Host header 校验、前置 Basic 认证、CSRF 头敏感等情况，
+ * 依次尝试多种 Host/认证组合，返回第一个登录成功的会话。
  */
 export async function createQbSession(config) {
-  try {
-    return await qbLogin(config);
-  } catch (error) {
-    if (!/40[13]/.test(error.message)) throw error;
-    const parsed = new URL(baseUrl(config.url));
-    const hostHeader = `localhost${parsed.port ? `:${parsed.port}` : ''}`;
+  const port = new URL(baseUrl(config.url)).port;
+  const localHost = `localhost${port ? `:${port}` : ''}`;
+  const loopHost = `127.0.0.1${port ? `:${port}` : ''}`;
+  const variants = [
+    {},
+    { hostHeader: localHost },
+    { hostHeader: loopHost },
+    { hostHeader: localHost, noReferer: true },
+    { basic: true },
+    { hostHeader: localHost, basic: true, noReferer: true },
+  ];
+
+  const failures = [];
+  let authFailed = false;
+  for (const variant of variants) {
     try {
-      return await qbLogin(config, hostHeader);
-    } catch (retryError) {
-      throw new Error(
-        `qBittorrent 连接失败：${error.message}；改用 ${hostHeader} 重试仍失败（${retryError.message}）。` +
-          '可在 qB 设置 → Web UI 关闭「启用 Host header 校验」、检查 IP 封禁，并确认地址直连 qB 而不是带 Basic 认证的反向代理',
-      );
+      return await qbLogin(config, variant);
+    } catch (error) {
+      failures.push(error.message);
+      if (/HTTP 40[13]/.test(error.message)) authFailed = true;
     }
   }
+
+  const hint = authFailed
+    ? '；持续 401/403 一般是前置反向代理要求 Basic 认证、IP 被封禁，或 WebUI 未开启'
+    : '';
+  const unique = [...new Set(failures)];
+  const shown = unique.slice(0, 3).join('；') + (unique.length > 3 ? `；另有 ${unique.length - 3} 种组合同样失败` : '');
+  throw new Error(`qBittorrent 连接失败（已尝试多种 Host/认证组合）：${shown}${hint}`);
 }
 
 async function qbGetJson(session, path) {

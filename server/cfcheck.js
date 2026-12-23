@@ -128,7 +128,7 @@ export async function checkDomains(domains, options, ctx) {
       const ip = result.address ? ` @${result.address}` : '';
       if (result.isCf === true) log(`✅ ${domain}${via}${ip}：Cloudflare（${result.server}）`);
       else if (result.isCf === false) log(`ℹ️ ${domain}${via}${ip}：非 Cloudflare（${result.server || '无 server 头'}）`);
-      else log(`⚠️ ${domain}：直连与代理均失败（${result.error}），将按预设处理`, 'warn');
+      else log(`⚠️ ${domain}：直连与代理均失败（${result.error}），本次不写入 hosts`, 'warn');
     }
   });
 

@@ -254,10 +254,9 @@ function domainStatus(entry) {
   const mode = app.overview?.settings.cfCheck.mode ?? 'auto';
   if (!entry.enabled) return { hit: false, text: '已禁用' };
   if (mode === 'off') return { hit: true, text: '全部写入' };
-  if (mode === 'preset') return entry.presetCf ? { hit: true, text: '预设 CF' } : { hit: false, text: '预设非 CF' };
-  if (entry.check?.isCf === true) return { hit: true, text: '实时 CF' };
+  if (entry.check?.isCf === true) return { hit: true, text: 'CF' };
   if (entry.check?.isCf === false) return { hit: false, text: '非 CF' };
-  return entry.presetCf ? { hit: true, text: '预设兜底' } : { hit: false, text: '未知' };
+  return { hit: false, text: '待检测' };
 }
 
 function filteredDomains() {
@@ -271,15 +270,8 @@ function filteredDomains() {
     if (filter === 'unknown' && !(entry.check?.checkedAt && entry.check?.isCf === null)) return false;
     if (filter === 'manual' && entry.source !== 'manual') return false;
     if (filter === 'tracker' && entry.source !== 'tracker') return false;
-    if (filter === 'sub' && entry.source !== 'sub') return false;
     return true;
   });
-}
-
-function presetBadge(entry) {
-  if (entry.presetCf === true) return '<span class="badge is-cf">CF</span>';
-  if (entry.presetCf === false) return '<span class="badge">非 CF</span>';
-  return '<span class="badge is-unknown">未知</span>';
 }
 
 function checkBadge(entry) {
@@ -292,7 +284,6 @@ function checkBadge(entry) {
 }
 
 const SOURCE_LABEL = {
-  sub: '订阅',
   manual: '手动',
   tracker: 'Tracker',
 };
@@ -310,7 +301,6 @@ function renderDomains() {
             <td><span class="badge">${SOURCE_LABEL[entry.source] ?? '手动'}</span>${entry.client ? ` <span class="hint" style="font-size:11px">${escapeHtml(entry.client)}</span>` : ''}</td>
             <td>${entry.kind === 'tracker' ? 'tracker' : '站点'}</td>
             <td>${escapeHtml(entry.group ?? '')}</td>
-            <td>${presetBadge(entry)}</td>
             <td>${checkBadge(entry)}</td>
             <td>${status.hit ? `<span class="badge is-hit">${status.text}</span>` : `<span class="badge is-skip">${status.text}</span>`}</td>
             <td>
@@ -320,7 +310,7 @@ function renderDomains() {
           </tr>`;
         })
         .join('')
-    : '<tr><td colspan="9" style="color:var(--muted)">没有匹配的域名</td></tr>';
+    : '<tr><td colspan="8" style="color:var(--muted)">没有匹配的域名</td></tr>';
 
   const stats = app.overview?.stats;
   $('#domain-meta').textContent = stats
@@ -440,7 +430,7 @@ function fillSettingsForm(settings) {
   $('#s-c-moviepilot').value = reload.containers?.moviepilot ?? '';
   $('#s-c-iyuu').value = reload.containers?.iyuu ?? '';
 
-  $('#s-mode').value = settings.cfCheck.mode;
+  $('#s-mode').value = settings.cfCheck.mode === 'off' ? 'off' : 'auto';
   $('#s-timeoutMs').value = settings.cfCheck.timeoutMs;
   $('#s-retries').value = settings.cfCheck.retries;
   $('#s-concurrency').value = settings.cfCheck.concurrency;
@@ -552,21 +542,21 @@ function updateNextRun() {
 
 /* ------------------------------ 交互事件 ------------------------------ */
 
-const RUN_PRESETS = {
+const RUN_ACTIONS = {
   incremental: { flags: { syncTrackers: true, checkCf: true, speedTest: false, apply: true }, mode: 'incremental' },
   full: { flags: { syncTrackers: false, checkCf: true, speedTest: false, apply: true }, mode: 'full' },
   speed: { flags: { syncTrackers: false, checkCf: false, speedTest: true, apply: true }, mode: 'incremental' },
 };
 
 async function startRun(kind) {
-  const preset = RUN_PRESETS[kind];
-  if (!preset) return;
+  const action = RUN_ACTIONS[kind];
+  if (!action) return;
   try {
     app.logs = [];
     renderLogs();
     await api('/api/run', {
       method: 'POST',
-      body: { flags: preset.flags, mode: preset.mode, test: collectTestForm() },
+      body: { flags: action.flags, mode: action.mode, test: collectTestForm() },
     });
     toast(
       kind === 'full' ? '全量复查已启动' : kind === 'speed' ? '重新测速已启动' : '增量扫描已启动',

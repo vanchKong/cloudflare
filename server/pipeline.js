@@ -19,9 +19,8 @@ import {
 import { parseProxy } from './transport.js';
 
 /**
- * 根据 CF 检测模式决定哪些域名进入 hosts：
- * - auto：以实时检测结果为准，检测失败时回退订阅预设
- * - preset：完全信任订阅预设
+ * 根据检测结果决定哪些域名进入 hosts（已完全移除预设逻辑）：
+ * - auto：只有实时检测确认托管在 CF 的域名才写入，未知/非 CF 跳过
  * - off：不做判断，全部启用域名都写入
  */
 export function selectDomains(domains, mode) {
@@ -29,18 +28,7 @@ export function selectDomains(domains, mode) {
   const skipped = [];
   for (const entry of domains) {
     if (!entry.enabled) continue;
-    let ok;
-    if (mode === 'off') {
-      ok = true;
-    } else if (mode === 'preset') {
-      ok = entry.presetCf === true;
-    } else if (entry.check?.isCf === true) {
-      ok = true;
-    } else if (entry.check?.isCf === false) {
-      ok = false;
-    } else {
-      ok = entry.presetCf === true;
-    }
+    const ok = mode === 'off' ? true : entry.check?.isCf === true;
     (ok ? included : skipped).push(entry);
   }
   return { included, skipped };
@@ -64,7 +52,7 @@ function resolveProxy(settings) {
 }
 
 /**
- * 完整流程：订阅（可选）→ 下载器 tracker 采集 → 测速 → 增量托管检测 → 生成并落地 hosts。
+ * 完整流程：下载器 tracker 采集 → 测速 → 增量托管检测 → 生成并落地 hosts。
  */
 export async function runPipeline(params, ctx) {
   const settings = getSettings();
@@ -137,7 +125,7 @@ export async function runPipeline(params, ctx) {
       applyCheckResults(results);
     }
   } else {
-    ctx.log('⏭️ 跳过托管检测，按现有检测结果 / 预设筛选');
+    ctx.log('⏭️ 跳过托管检测，按已有检测结果筛选');
   }
 
   const { included, skipped } = selectDomains(getState().domains, settings.cfCheck.mode);

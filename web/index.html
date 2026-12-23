@@ -16,7 +16,7 @@
       </div>
       <div class="brand-text">
         <h1>Cloudflare 优选控制台</h1>
-        <p>自研测速引擎 · 订阅域名 · hosts 自动化</p>
+        <p>自研测速引擎 · Tracker 采集 · hosts 自动化</p>
       </div>
     </div>
     <div class="header-status">
@@ -204,7 +204,6 @@
           <select id="domain-filter">
             <option value="all">全部</option>
             <option value="tracker">Tracker 采集</option>
-            <option value="sub">站点订阅</option>
             <option value="manual">手动添加</option>
             <option value="enabled">仅启用</option>
             <option value="cf">CF 托管</option>
@@ -219,7 +218,7 @@
             <thead>
               <tr>
                 <th class="col-check"><input type="checkbox" id="domain-check-all"></th>
-                <th>域名</th><th>来源</th><th>类型</th><th>站点</th><th>预设</th><th>检测结果</th><th>写入</th><th></th>
+                <th>域名</th><th>来源</th><th>类型</th><th>站点</th><th>检测结果</th><th>写入</th><th></th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -230,7 +229,7 @@
 
     <!-- Hosts -->
     <section class="view" data-view="hosts">
-      <div class="col-2">
+      <div class="">
         <article class="card">
           <header class="card-head">
             <h2>受管区块</h2>
@@ -370,9 +369,8 @@
         <div class="form-grid">
           <label class="field"><span>判定模式</span>
             <select id="s-mode">
-              <option value="auto">auto：以实时检测为准，失败回退预设</option>
-              <option value="preset">preset：完全信任订阅预设</option>
-              <option value="off">off：不判断，全部写入</option>
+              <option value="auto">auto：只写入实时检测确认托管在 CF 的域名</option>
+              <option value="off">off：不判断，全部启用域名都写入</option>
             </select>
           </label>
           <label class="field"><span>检测超时 (ms)</span><input type="number" id="s-timeoutMs" min="1000" step="500"></label>
