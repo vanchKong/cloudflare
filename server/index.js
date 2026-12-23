@@ -89,10 +89,22 @@ ensureDataDirs();
 ensureApplyScript();
 startScheduler();
 
+server.on('error', (error) => {
+  if (error.code === 'EADDRINUSE') {
+    console.error(`❌ 监听 ${HOST}:${PORT} 失败：端口已被占用，请修改 PORT 或停止占用该端口的进程`);
+  } else {
+    console.error(`❌ 监听 ${HOST}:${PORT} 失败：${error.message}`);
+  }
+  process.exit(1);
+});
+
 server.listen(PORT, HOST, () => {
   const writable = checkHostsWritable();
+  const address = server.address();
+  const shown = typeof address === 'object' && address ? `${address.address}:${address.port}` : `${HOST}:${PORT}`;
   console.log('');
   console.log('  Cloudflare 优选控制台已启动');
+  console.log(`  ▸ 监听地址   ${shown}`);
   console.log(`  ▸ 访问地址   http://localhost:${PORT}`);
   console.log(`  ▸ 数据目录   ${DATA_DIR}`);
   console.log(`  ▸ 产物目录   ${OUT_DIR}`);
