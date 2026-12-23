@@ -127,21 +127,20 @@ export function buildProbes(entries) {
 }
 
 /**
- * 托管检测：
- * 1) 用公共 DNS 解析真实 IP（绕过本地 /etc/hosts）；落在 Cloudflare 官方网段即判定托管在 CF ——
- *    这类域名（如只跑 UDP 的 tracker）不一定开放 443，靠 server 头反而检测不到；
- * 2) 不在 CF 网段时，直连该 IP + 原域名 SNI 读取 server 头确认；
- * 3) 直连失败时（可选）改走代理——由代理解析域名，同样不受本地 hosts 影响。
+ * 托管检测流程（顺序固定）：
+ * 1) 用公共 DNS 解析真实 IP（绕过本地 /etc/hosts），落在 Cloudflare 官方网段直接判定——
+ *    只跑 UDP 的 tracker 域名不一定开放 443，靠 server 头反而检测不到；
+ * 2) 常规请求 `/` 读 server 头（直连）；
+ * 3) 仍无结论时，用该域名一条带 passkey 的完整 tracker 地址复测（直连）；
+ * 4) 3 也失败时，再用同一条地址走代理复测（由代理解析域名，不受本地 DNS 影响）。
  */
-async function standardCheck(domain, options = {}) {
+export async function checkDomain(domain, options = {}) {
   const timeoutMs = options.timeoutMs ?? 8000;
   const retries = Math.max(1, options.retries ?? 2);
   const proxy = options.proxy ?? null;
-  const allowProxyFallback = Boolean(proxy) && options.checkFallback !== false;
-  const port = Number(options.port) || 443;
-  const path = typeof options.path === 'string' && options.path.startsWith('/') ? options.path : '/';
-  const resolved = await resolveAddress(domain, options);
+  const allowProxy = Boolean(proxy) && options.checkFallback !== false;
 
+  const resolved = await resolveAddress(domain, options);
   if (!resolved.error && isCloudflareIp(resolved.address)) {
     return {
       domain,
@@ -152,51 +151,40 @@ async function standardCheck(domain, options = {}) {
       error: null,
     };
   }
+  const address = resolved.error ? null : resolved.address;
 
-  if (resolved.error) {
-    if (allowProxyFallback) {
-      const proxied = await attempt(domain, { domain, timeoutMs, retries, proxy, port, path });
-      if (proxied.isCf !== null) {
-        return { ...proxied, via: 'proxy', directError: `DNS 解析失败：${resolved.error}` };
-      }
-    }
-    return {
-      domain,
-      isCf: null,
-      server: '',
-      error: `公共 DNS 解析失败：${resolved.error}`,
-      via: 'direct',
-    };
-  }
+  // 2) 常规路径直连
+  const direct = await attempt(domain, { timeoutMs, retries, proxy: null, address, port: 443, path: '/' });
+  if (direct.isCf !== null) return { ...direct, via: 'direct', address };
 
-  const direct = await attempt(domain, { timeoutMs, retries, proxy: null, address: resolved.address, port, path });
-  if (direct.isCf !== null || !allowProxyFallback) {
-    return { ...direct, via: 'direct', address: resolved.address ?? null };
-  }
-
-  const proxied = await attempt(domain, { timeoutMs, retries, proxy, port, path });
-  if (proxied.isCf !== null) {
-    return { ...proxied, via: 'proxy', directError: direct.error ?? null };
-  }
-  return { ...direct, via: 'direct', address: resolved.address ?? null, proxyError: proxied.error ?? null };
-}
-
-/**
- * 先按常规方式（请求 /）检测；仍然拿不到结论时，
- * 再用该域名一条带 passkey 的完整 tracker 地址额外复测一次。
- */
-export async function checkDomain(domain, options = {}) {
-  const primary = await standardCheck(domain, options);
-  if (primary.isCf !== null) return primary;
-
+  // 3) 带 passkey 的 tracker 全链接复测（直连）
   const target = probeTarget(domain, options);
-  if (target.port === 443 && target.path === '/') return primary;
-
-  const extra = await standardCheck(domain, { ...options, ...target });
-  if (extra.isCf === null) {
-    return { ...primary, passkeyError: extra.error ?? null };
+  const hasProbe = target.port !== 443 || target.path !== '/';
+  const extra = hasProbe
+    ? await attempt(domain, { timeoutMs, retries, proxy: null, address, port: target.port, path: target.path })
+    : null;
+  if (extra && extra.isCf !== null) {
+    return { ...extra, via: 'direct', address, trackerProbe: true };
   }
-  return { ...extra, trackerProbe: true };
+
+  // 4) 3 失败后，用同一条路径走代理再测一次
+  if (allowProxy) {
+    const proxied = await attempt(domain, { timeoutMs, retries, proxy, port: target.port, path: target.path });
+    if (proxied.isCf !== null) {
+      return {
+        ...proxied,
+        via: 'proxy',
+        address: null,
+        trackerProbe: hasProbe,
+        directError: (extra ?? direct).error ?? null,
+      };
+    }
+  }
+
+  const errors = [`直连：${direct.error ?? '未返回 server 头'}`];
+  if (extra) errors.push(`passkey 复测：${extra.error ?? '未返回 server 头'}`);
+  if (allowProxy) errors.push('代理复测也失败');
+  return { domain, isCf: null, server: '', via: 'direct', address, error: errors.join('；') };
 }
 
 export async function checkDomains(domains, options, ctx) {

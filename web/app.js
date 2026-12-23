@@ -119,6 +119,95 @@ function jobStatusText(job) {
   return { text: '空闲', cls: '' };
 }
 
+const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const SCHEDULE_TASKS = ['incremental', 'check', 'speed'];
+
+function fillSelectOptions(select, options) {
+  if (!select || select.options.length) return;
+  select.innerHTML = options.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+}
+
+function scheduleFields(kind) {
+  const box = $(`.task[data-task="${kind}"] .task-controls`);
+  if (!box) return null;
+  return {
+    box,
+    freq: $('[data-field="freq"]', box),
+    weekday: $('[data-field="weekday"]', box),
+    day: $('[data-field="day"]', box),
+    hour: $('[data-field="hour"]', box),
+    minute: $('[data-field="minute"]', box),
+    hint: $('[data-schedule-hint]', box),
+  };
+}
+
+/** 初始化卡片上的级联选择器（每日/每周/每月 + 时刻），改动即保存 */
+function initScheduleControls() {
+  for (const kind of SCHEDULE_TASKS) {
+    const fields = scheduleFields(kind);
+    if (!fields) continue;
+    fillSelectOptions(fields.hour, Array.from({ length: 24 }, (_, i) => [String(i), `${pad(i)} 时`]));
+    fillSelectOptions(fields.minute, Array.from({ length: 12 }, (_, i) => [String(i * 5), `${pad(i * 5)} 分`]));
+    fillSelectOptions(fields.weekday, WEEKDAY_LABELS.map((label, i) => [String(i + 1), label]));
+    fillSelectOptions(fields.day, Array.from({ length: 28 }, (_, i) => [String(i + 1), `${i + 1} 号`]));
+    const syncVisibility = () => {
+      const freq = fields.freq.value;
+      fields.weekday.hidden = freq !== 'weekly';
+      fields.day.hidden = freq !== 'monthly';
+    };
+    fields.freq.addEventListener('change', syncVisibility);
+    fields.box.addEventListener('change', () => {
+      syncVisibility();
+      saveSchedule(kind, {
+        freq: fields.freq.value,
+        weekday: Number(fields.weekday.value) || 1,
+        day: Number(fields.day.value) || 1,
+        hour: Number(fields.hour.value) || 0,
+        minute: Number(fields.minute.value) || 0,
+      });
+    });
+  }
+}
+
+/** 回填某个卡片上的定时配置，并显示下次 / 上次执行时间 */
+function renderScheduleCard(kind) {
+  const fields = scheduleFields(kind);
+  if (!fields) return;
+  const spec = app.overview?.settings?.schedule?.[kind] ?? {};
+  const setValue = (select, value) => {
+    if (!select || document.activeElement === select) return;
+    if (value !== undefined && value !== null) select.value = String(value);
+  };
+  setValue(fields.freq, spec.freq ?? 'daily');
+  setValue(fields.weekday, spec.weekday ?? 1);
+  setValue(fields.day, spec.day ?? 1);
+  setValue(fields.hour, spec.hour ?? 4);
+  setValue(fields.minute, spec.minute ?? 0);
+  const freq = fields.freq.value || 'daily';
+  fields.weekday.hidden = freq !== 'weekly';
+  fields.day.hidden = freq !== 'monthly';
+
+  if (!fields.hint) return;
+  if (!spec.enabled) {
+    fields.hint.textContent = '未开启定时';
+    return;
+  }
+  const nextAt = app.overview?.schedule?.nextRunAt?.[kind] ?? null;
+  const lastAt = app.overview?.schedule?.lastRuns?.[kind] ?? null;
+  const hour = pad(Number(spec.hour) || 0);
+  const minute = pad(Number(spec.minute) || 0);
+  const when = [
+    freq === 'weekly'
+      ? `每周${WEEKDAY_LABELS[(Number(spec.weekday) || 1) - 1]}`
+      : freq === 'monthly'
+        ? `每月 ${Number(spec.day) || 1} 号`
+        : '每日',
+    `${hour}:${minute}`,
+  ].join(' ');
+  fields.hint.textContent =
+    `${when}${nextAt ? `，下次 ${fmtDateTime(nextAt)}` : ''}${lastAt ? `，上次 ${fmtDateTime(lastAt)}` : ''}`;
+}
+
 function renderOverview() {
   const overview = app.overview;
   if (!overview) return;
@@ -158,23 +247,7 @@ function renderOverview() {
       : '尚未运行过';
   }
 
-  const incSchedule = $('#inc-schedule');
-  if (incSchedule) {
-    const sched = overview.settings?.schedule ?? {};
-    const nextAt = overview.schedule?.nextRunAt?.incremental;
-    incSchedule.textContent = sched.incrementalEnabled
-      ? `定时监测已开启：每 ${sched.incrementalMinutes ?? 360} 分钟${nextAt ? `，下次 ${fmtDateTime(nextAt)}` : ''}`
-      : '未开启定时监测';
-  }
-
-  const next = overview.schedule?.nextRunAt ?? {};
-  $('#next-run').textContent =
-    [
-      next.incremental ? `增量：${fmtDateTime(next.incremental)}` : null,
-      next.full ? `全量：${fmtDateTime(next.full)}` : null,
-    ]
-      .filter(Boolean)
-      .join(' · ') || '未开启定时任务';
+  for (const kind of SCHEDULE_TASKS) renderScheduleCard(kind);
 
   const tbody = $('#history-table tbody');
   const history = app.history.length ? app.history : [];
@@ -203,40 +276,49 @@ const TASK_KEYS = ['full', 'incremental', 'check', 'speed'];
 function renderTasks() {
   const job = app.job;
   const running = job?.status === 'running';
-  const monitoring = Boolean(app.overview?.settings?.schedule?.incrementalEnabled);
+  const schedule = app.overview?.settings?.schedule ?? {};
   for (const key of TASK_KEYS) {
     const row = $(`.task[data-task="${key}"]`);
     if (!row) continue;
     const badge = $('[data-task-state]', row);
-    const start = $('[data-start]', row);
-    const stop = $('[data-stop]', row);
+    const runButton = $('button[data-run]', row);
+    const toggleButton = $('button[data-toggle]', row);
     const mine = job?.task === key;
     const isRunning = running && mine;
+    const scheduled = mine && job?.type === 'schedule';
+    const enabled = Boolean(schedule[key]?.enabled);
     row.classList.toggle('is-running', isRunning);
 
     let text = '空闲';
     let cls = '';
     if (isRunning) {
       const progress = job.progress;
-      text = progress?.total ? `运行中 ${Math.round((progress.done / progress.total) * 100)}%` : '运行中';
+      const pct = progress?.total ? ` ${Math.round((progress.done / progress.total) * 100)}%` : '';
+      // 定时任务与手动执行分开显示，避免看不出这次是谁触发的
+      text = `${scheduled ? '定时' : ''}运行中${pct}`;
       cls = 'is-running';
-    } else if (mine && job) {
+    } else if (mine && job && !scheduled) {
       const status = jobStatusText(job);
       text = status.text;
       cls = status.cls;
-    } else if (key === 'incremental' && monitoring) {
-      text = '监测中';
+    } else if (key === 'incremental') {
+      // 增量扫描没有手动执行，只有「定时开 / 关」两种状态
+      text = enabled ? '监测中' : '未开启';
+      cls = enabled ? 'is-monitoring' : '';
+    } else if (enabled) {
+      text = '定时中';
       cls = 'is-monitoring';
     }
     badge.textContent = text;
     badge.className = `badge ${cls}`.trim();
-    start.disabled = running;
-    stop.disabled = !isRunning;
-    if (key === 'incremental') {
-      // 定时监测开启后按钮直接体现持续状态，仍可点击立即执行一次
-      start.textContent = monitoring ? '监测中' : '执行';
-      start.title = monitoring ? '增量定时监测已开启，点击可立即执行一次' : '';
-      start.classList.toggle('monitoring', monitoring);
+    if (runButton) {
+      runButton.textContent = isRunning ? '停止' : '执行';
+      runButton.classList.toggle('warn', isRunning);
+      runButton.disabled = running && !isRunning;
+    }
+    if (toggleButton) {
+      toggleButton.textContent = enabled ? '停止定时' : '开启定时';
+      toggleButton.classList.toggle('monitoring', enabled);
     }
   }
 }
@@ -528,11 +610,6 @@ function fillSettingsForm(settings) {
   $('#s-concurrency').value = settings.cfCheck.concurrency;
   $('#s-useCustomDns').value = String(settings.cfCheck.useCustomDns !== false);
   $('#s-dnsServers').value = (settings.cfCheck.dnsServers ?? []).join(', ');
-  $('#s-inc-enabled').checked = Boolean(settings.schedule.incrementalEnabled);
-  $('#s-inc-minutes').value = settings.schedule.incrementalMinutes ?? 360;
-  $('#s-full-enabled').checked = Boolean(settings.schedule.fullEnabled);
-  $('#s-full-days').value = settings.schedule.fullDays ?? 30;
-  updateNextRun();
   renderClientStatus();
 }
 
@@ -576,12 +653,6 @@ function collectSettingsForm() {
       writeFile: true,
       local: true,
     },
-    schedule: {
-      incrementalEnabled: $('#s-inc-enabled').checked,
-      incrementalMinutes: Number($('#s-inc-minutes').value) || 360,
-      fullEnabled: $('#s-full-enabled').checked,
-      fullDays: Number($('#s-full-days').value) || 30,
-    },
   };
 }
 
@@ -617,34 +688,12 @@ function renderClientStatus() {
   }
 }
 
-function updateNextRun() {
-  const next = app.overview?.schedule?.nextRunAt ?? {};
-  const parts = [
-    next.incremental ? `增量 ${fmtDateTime(next.incremental)}` : null,
-    next.full ? `全量 ${fmtDateTime(next.full)}` : null,
-  ].filter(Boolean);
-  $('#next-run').textContent = parts.length ? `下次：${parts.join(' · ')}` : '定时任务未启用';
-}
-
 /* ------------------------------ 交互事件 ------------------------------ */
 
 const FULL_FLAGS = { syncTrackers: true, checkCf: true, speedTest: false, apply: true };
 const SPEED_FLAGS = { syncTrackers: false, checkCf: false, speedTest: true, apply: true };
 
 const TASKS = {
-  incremental: {
-    label: '增量扫描',
-    run: () =>
-      api('/api/run', {
-        method: 'POST',
-        body: {
-          task: 'incremental',
-          mode: 'incremental',
-          flags: { ...FULL_FLAGS },
-          test: collectTestForm(),
-        },
-      }),
-  },
   full: {
     label: '全量采集',
     confirm: () => {
@@ -695,15 +744,32 @@ async function startTask(kind) {
   }
 }
 
-document.addEventListener('click', (event) => {
-  const start = event.target.closest('button[data-start]');
-  if (start) {
-    startTask(start.dataset.start);
+document.addEventListener('click', async (event) => {
+  const run = event.target.closest('button[data-run]');
+  if (run) {
+    const kind = run.dataset.run;
+    if (app.job?.status === 'running' && app.job.task === kind) stopJob();
+    else startTask(kind);
     return;
   }
-  const stop = event.target.closest('button[data-stop]');
-  if (stop) stopJob();
+  const toggle = event.target.closest('button[data-toggle]');
+  if (toggle) {
+    const kind = toggle.dataset.toggle;
+    const spec = app.overview?.settings?.schedule?.[kind] ?? {};
+    await saveSchedule(kind, { enabled: !spec.enabled });
+  }
 });
+
+/** 卡片上的定时配置：改了就保存，开关同理 */
+async function saveSchedule(kind, patch) {
+  try {
+    await api('/api/settings', { method: 'PUT', body: { settings: { schedule: { [kind]: patch } } } });
+    await loadOverview();
+    toast(`定时设置已保存`, 'ok');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
 
 document.addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-test-client]');
@@ -945,12 +1011,7 @@ function connectEvents() {
     const status = payload.job?.status;
     if (status === 'done') {
       const enabled = payload.job?.result?.schedule?.enabled;
-      if (enabled) {
-        const inc = $('#s-inc-enabled');
-        if (inc) inc.checked = true;
-      }
-      if (payload.job?.task === 'collect') toast(enabled ? '采集完成，已自动开启增量定时' : '采集完成', 'ok');
-      else toast('任务完成', 'ok');
+      toast(enabled ? '任务完成，已自动开启增量定时' : '任务完成', 'ok');
     } else if (status === 'error') {
       toast(payload.job.error ?? '任务失败', 'error');
     }
@@ -966,6 +1027,7 @@ function connectEvents() {
 /* ------------------------------ 启动 ------------------------------ */
 
 async function boot() {
+  initScheduleControls();
   try {
     await Promise.all([loadOverview(), loadDomains(), loadResults()]);
   } catch (error) {

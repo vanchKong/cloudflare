@@ -85,30 +85,44 @@
                 <p class="task-desc">采集 tracker → 重新检测全部域名 → 写入 hosts（没有可用 IP 时先测速）；首次使用或域名大批量变更时执行，耗时较长，成功后自动开启增量定时监测。<span id="full-last">尚未运行过</span></p>
               </div>
               <div class="btn-group">
-                <button class="btn primary" data-start="full">执行</button>
-                <button class="btn ghost" data-stop="full" disabled>停止</button>
+                <button class="btn primary" data-run="full">执行</button>
               </div>
             </div>
 
             <div class="task" data-task="incremental">
               <div class="task-main">
-                <div class="task-title">增量扫描<span class="badge" data-task-state>空闲</span></div>
-                <p class="task-desc">采集新 tracker → 只检测新增域名 → 写入 hosts；开启定时监测后按间隔自动执行。<span id="inc-schedule">未开启定时监测</span></p>
+                <div class="task-title">增量扫描<span class="badge" data-task-state>未开启</span></div>
+                <p class="task-desc">开启后按定时自动采集新 tracker、只检测新增域名并写入 hosts；关闭则不再自动执行</p>
+                <div class="task-controls">
+                  <select class="mini-select" data-field="freq"><option value="daily">每日</option><option value="weekly">每周</option><option value="monthly">每月</option></select>
+                  <select class="mini-select" data-field="weekday" hidden></select>
+                  <select class="mini-select" data-field="day" hidden></select>
+                  <select class="mini-select" data-field="hour"></select>
+                  <select class="mini-select" data-field="minute"></select>
+                  <span class="hint" data-schedule-hint>未开启定时</span>
+                </div>
               </div>
               <div class="btn-group">
-                <button class="btn ghost" data-start="incremental">执行</button>
-                <button class="btn ghost" data-stop="incremental" disabled>停止</button>
+                <button class="btn ghost" data-toggle="incremental">开启定时</button>
               </div>
             </div>
 
             <div class="task" data-task="check">
               <div class="task-main">
                 <div class="task-title">检测托管状态<span class="badge" data-task-state>空闲</span></div>
-                <p class="task-desc">只重新检测域名是否托管在 CF，不采集 tracker、不测速、不写 hosts</p>
+                <p class="task-desc">只重新检测列表内全部域名是否托管在 CF，不采集 tracker、不测速、不写 hosts</p>
+                <div class="task-controls">
+                  <select class="mini-select" data-field="freq"><option value="daily">每日</option><option value="weekly">每周</option><option value="monthly">每月</option></select>
+                  <select class="mini-select" data-field="weekday" hidden></select>
+                  <select class="mini-select" data-field="day" hidden></select>
+                  <select class="mini-select" data-field="hour"></select>
+                  <select class="mini-select" data-field="minute"></select>
+                  <span class="hint" data-schedule-hint>未开启定时</span>
+                </div>
               </div>
               <div class="btn-group">
-                <button class="btn ghost" data-start="check">执行</button>
-                <button class="btn ghost" data-stop="check" disabled>停止</button>
+                <button class="btn ghost" data-toggle="check">开启定时</button>
+                <button class="btn ghost" data-run="check">执行</button>
               </div>
             </div>
 
@@ -116,10 +130,18 @@
               <div class="task-main">
                 <div class="task-title">重新测速<span class="badge" data-task-state>空闲</span></div>
                 <p class="task-desc">只更新优选 IP 并重写 hosts，不重新检测域名</p>
+                <div class="task-controls">
+                  <select class="mini-select" data-field="freq"><option value="daily">每日</option><option value="weekly">每周</option><option value="monthly">每月</option></select>
+                  <select class="mini-select" data-field="weekday" hidden></select>
+                  <select class="mini-select" data-field="day" hidden></select>
+                  <select class="mini-select" data-field="hour"></select>
+                  <select class="mini-select" data-field="minute"></select>
+                  <span class="hint" data-schedule-hint>未开启定时</span>
+                </div>
               </div>
               <div class="btn-group">
-                <button class="btn ghost" data-start="speed">执行</button>
-                <button class="btn ghost" data-stop="speed" disabled>停止</button>
+                <button class="btn ghost" data-toggle="speed">开启定时</button>
+                <button class="btn ghost" data-run="speed">执行</button>
               </div>
             </div>
           </div>
@@ -397,38 +419,9 @@
         </article>
       </div>
 
-      <article class="card">
-        <header class="card-head">
-          <h2>定时任务</h2>
-          <p>全量采集成功一次后会自动开启增量定时监测；全量采集建议低频运行</p>
-        </header>
-        <div class="task-list">
-          <div class="task">
-            <div class="task-main">
-              <div class="task-title">增量扫描</div>
-              <p class="task-desc">采集新 tracker，只检测从未检测过的域名</p>
-            </div>
-            <div class="task-controls">
-              <label class="inline-check"><input type="checkbox" id="s-inc-enabled"> 开启</label>
-              <label class="mini-field"><span>间隔</span><input type="number" id="s-inc-minutes" min="5" step="5"><em>分钟</em></label>
-            </div>
-          </div>
-          <div class="task">
-            <div class="task-main">
-              <div class="task-title">全量采集</div>
-              <p class="task-desc">重新检测列表内全部域名，次数越多越耗时</p>
-            </div>
-            <div class="task-controls">
-              <label class="inline-check"><input type="checkbox" id="s-full-enabled"> 开启</label>
-              <label class="mini-field"><span>间隔</span><input type="number" id="s-full-days" min="1" step="1"><em>天</em></label>
-            </div>
-          </div>
-        </div>
-        <div class="actions">
-          <button class="btn primary" id="btn-save-settings">保存设置</button>
-          <span class="hint" id="next-run"></span>
-        </div>
-      </article>
+      <div class="actions">
+        <button class="btn primary" id="btn-save-settings">保存设置</button>
+      </div>
     </section>
   </main>
 </div>

@@ -50,6 +50,33 @@ function resolveProxy(settings) {
 }
 
 /**
+ * 只做托管检测：更新检测结果，不采集 tracker、不测速、不写 hosts。
+ * 不传域名时检测列表内全部域名（含已禁用），供定时任务与概览按钮共用。
+ */
+export async function runDomainCheck(targets, ctx) {
+  const settings = getSettings();
+  const proxy = resolveProxy(settings);
+  const state = getState();
+  const list = targets?.length ? targets : state.domains.map((entry) => entry.domain);
+  if (!list.length) {
+    const error = new Error('没有可检测的域名');
+    error.status = 400;
+    throw error;
+  }
+  const entryMap = new Map(state.domains.map((entry) => [entry.domain, entry]));
+  const probes = buildProbes(list.map((domain) => entryMap.get(domain) ?? { domain }));
+  ctx.log(`🔎 托管检测：共 ${list.length} 个域名（含禁用），只更新检测结果`);
+  const results = await checkDomains(
+    list,
+    { ...settings.cfCheck, proxy, checkFallback: Boolean(proxy), probes },
+    ctx,
+  );
+  applyCheckResults(results);
+  const cf = results.filter((item) => item.isCf === true).length;
+  return { checked: results.length, cf };
+}
+
+/**
  * 完整流程：下载器 tracker 采集 → 测速 → 增量托管检测 → 生成并落地 hosts。
  */
 export async function runPipeline(params, ctx) {

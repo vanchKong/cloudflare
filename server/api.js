@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 
-import { buildProbes, checkDomains } from './cfcheck.js';
 import { authEnabled, clearSessionCookie, createSessionCookie, isAuthenticated, verifyPassword } from './auth.js';
 import { syncEnabledTrackers, testClient } from './clients.js';
 import { dockerAvailable, listContainers } from './docker.js';
@@ -20,13 +19,12 @@ import {
 import { jobs } from './job.js';
 import crypto from 'node:crypto';
 
-import { currentSelection, runPipeline } from './pipeline.js';
+import { currentSelection, runDomainCheck, runPipeline } from './pipeline.js';
 import { reloadAfterApply } from './reload.js';
-import { markScheduleChanged, nextRuns } from './scheduler.js';
+import { markScheduleChanged, nextRuns, SCHEDULE_KINDS } from './scheduler.js';
 import { runSpeedTest } from './speedtest.js';
 import {
   addDomains,
-  applyCheckResults,
   getSettings,
   getState,
   getStats,
@@ -40,7 +38,6 @@ import {
   setDomainsManual,
   updateSettings,
 } from './store.js';
-import { parseProxy } from './transport.js';
 
 const VERSION = '1.1.0';
 
@@ -105,6 +102,7 @@ function overview() {
     schedule: {
       ...settings.schedule,
       nextRunAt: nextRuns(),
+      lastRuns: state.scheduleRuns ?? {},
     },
     job: jobs.snapshot(),
     paths: {
@@ -115,21 +113,6 @@ function overview() {
       hostsFile: HOSTS_FILE,
     },
   };
-}
-
-function checkOptions() {
-  const settings = getSettings();
-  let proxy = null;
-  if (settings.proxy?.url) {
-    try {
-      proxy = parseProxy(settings.proxy.url);
-    } catch (error) {
-      const wrapped = new Error(`代理配置无效：${error.message}`);
-      wrapped.status = 400;
-      throw wrapped;
-    }
-  }
-  return { ...settings.cfCheck, proxy, checkFallback: true };
 }
 
 function requireBestIp() {
@@ -170,9 +153,9 @@ function startJob(type, label, runner, meta = {}) {
  */
 function enableIncrementalSchedule() {
   const { schedule } = getSettings();
-  if (schedule.incrementalEnabled) return null;
-  updateSettings({ schedule: { incrementalEnabled: true } });
-  markScheduleChanged();
+  if (schedule.incremental?.enabled) return null;
+  updateSettings({ schedule: { incremental: { enabled: true } } });
+  markScheduleChanged(['incremental']);
   const next = nextRuns();
   return { enabled: true, nextRunAt: next.incremental ?? null };
 }
@@ -282,29 +265,16 @@ export async function handleApi(req, res, url) {
   }
 
   if (path === '/api/domains/check' && method === 'POST') {
-    const state = getState();
-    let targets = normalizeDomains(body.domains ?? []);
-    if (!targets.length) {
-      targets = state.domains.filter((entry) => entry.enabled).map((entry) => entry.domain);
-    }
-    if (!targets.length) {
+    const targets = normalizeDomains(body.domains ?? []);
+    if (!targets.length && !getState().domains.length) {
       const error = new Error('没有可检测的域名');
       error.status = 400;
       throw error;
     }
-    const entryMap = new Map(state.domains.map((entry) => [entry.domain, entry]));
-    const probes = buildProbes(targets.map((domain) => entryMap.get(domain) ?? { domain }));
-    const options = { ...checkOptions(), probes };
     const job = startJob(
       'check',
-      `检测托管状态（${targets.length} 个域名）`,
-      async (ctx) => {
-        const results = await checkDomains(targets, options, ctx);
-        applyCheckResults(results);
-        const cf = results.filter((item) => item.isCf === true).length;
-        ctx.log(`📊 托管检测结束：CF ${cf} / 其它 ${results.length - cf}`, cf ? 'info' : 'warn');
-        return { checked: results.length, cf };
-      },
+      targets.length ? `检测托管状态（${targets.length} 个域名）` : '检测托管状态（全部域名）',
+      (ctx) => runDomainCheck(targets, ctx),
       { task: 'check' },
     );
     return sendJson(res, 202, { job });
@@ -489,11 +459,11 @@ export async function handleApi(req, res, url) {
   }
 
   if (path === '/api/settings' && method === 'PUT') {
-    const before = getSettings();
+    const before = getSettings().schedule ?? {};
     const settings = updateSettings(body.settings ?? {});
-    if (JSON.stringify(before.schedule) !== JSON.stringify(settings.schedule)) {
-      markScheduleChanged();
-    }
+    const next = settings.schedule ?? {};
+    const changed = SCHEDULE_KINDS.filter((kind) => JSON.stringify(before[kind]) !== JSON.stringify(next[kind]));
+    if (changed.length) markScheduleChanged(changed);
     return sendJson(res, 200, { settings, schedule: nextRuns() });
   }
 

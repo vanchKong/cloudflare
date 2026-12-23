@@ -55,10 +55,10 @@ const DEFAULT_SETTINGS = {
     apply: true,
   },
   schedule: {
-    incrementalEnabled: false,
-    incrementalMinutes: 360,
-    fullEnabled: false,
-    fullDays: 30,
+    // 定时任务统一用「频率 + 时刻」，weekday 用于每周（1=周一），day 用于每月（1-28）
+    incremental: { enabled: false, freq: 'daily', hour: 4, minute: 0, weekday: 1, day: 1 },
+    check: { enabled: false, freq: 'monthly', hour: 4, minute: 0, weekday: 1, day: 1 },
+    speed: { enabled: false, freq: 'monthly', hour: 4, minute: 0, weekday: 1, day: 1 },
   },
 };
 
@@ -119,8 +119,29 @@ let state = null;
 export function loadStore() {
   ensureDataDirs();
   settings = deepMerge(DEFAULT_SETTINGS, readJson(SETTINGS_FILE, {}));
+  migrateSchedule(settings);
   state = deepMerge(DEFAULT_STATE, readJson(STATE_FILE, {}));
   return { settings, state };
+}
+
+/**
+ * 旧版 schedule 是「是否开启 + 分钟/天间隔」，现在改成「频率 + 时刻」，
+ * 这里顺手迁移并把残留字段丢掉。
+ */
+function migrateSchedule(target) {
+  const defaults = DEFAULT_SETTINGS.schedule;
+  const raw = target.schedule ?? {};
+  const legacy = ['incrementalEnabled', 'incrementalMinutes', 'checkEnabled', 'checkMinutes', 'fullEnabled', 'fullDays']
+    .some((key) => key in raw);
+  target.schedule = {
+    incremental: { ...defaults.incremental, ...(raw.incremental ?? {}) },
+    check: { ...defaults.check, ...(raw.check ?? {}) },
+    speed: { ...defaults.speed, ...(raw.speed ?? {}) },
+  };
+  if (legacy) {
+    target.schedule.incremental.enabled = Boolean(raw.incrementalEnabled);
+    target.schedule.check.enabled = Boolean(raw.checkEnabled);
+  }
 }
 
 export function getSettings() {

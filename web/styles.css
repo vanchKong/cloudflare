@@ -859,6 +859,11 @@ body {
   border-color: rgba(67, 207, 140, 0.45);
 }
 
+.btn.warn {
+  color: var(--red);
+  border-color: rgba(255, 107, 107, 0.45);
+}
+
 .badge.is-error {
   color: var(--red);
   border-color: rgba(255, 107, 107, 0.4);
@@ -869,7 +874,7 @@ body {
   align-self: center;
 }
 
-.table select.mini-select {
+select.mini-select {
   padding: 4px 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
