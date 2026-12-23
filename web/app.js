@@ -40,6 +40,10 @@ async function api(path, { method = 'GET', body } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.auth) {
+    location.replace('/login');
+    throw new Error('登录已过期，正在跳转登录页');
+  }
   if (!res.ok) throw new Error(data.error || `请求失败（HTTP ${res.status}）`);
   return data;
 }
@@ -109,7 +113,7 @@ window.addEventListener('hashchange', () => switchView(viewFromHash(), { syncHas
 function jobStatusText(job) {
   if (!job) return { text: '空闲', cls: '' };
   if (job.status === 'running') return { text: '运行中', cls: 'is-running' };
-  if (job.status === 'done') return { text: '已完成', cls: '' };
+  if (job.status === 'done') return { text: '已完成', cls: 'is-ok' };
   if (job.status === 'error') return { text: '失败', cls: 'is-error' };
   if (job.status === 'stopped') return { text: '已停止', cls: '' };
   return { text: '空闲', cls: '' };
@@ -146,6 +150,14 @@ function renderOverview() {
     ? `上次写入：${lastApply.ip} → ${lastApply.domainCount} 个域名（${fmtDateTime(lastApply.at)}）`
     : '尚未写入过 hosts';
 
+  $('#btn-logout').hidden = !overview.auth?.enabled;
+  const fullLast = $('#full-last');
+  if (fullLast) {
+    fullLast.textContent = overview.lastFullAt
+      ? `上次 ${fmtDateTime(overview.lastFullAt)}，不建议重复运行`
+      : '尚未运行过';
+  }
+
   const next = overview.schedule?.nextRunAt ?? {};
   $('#next-run').textContent =
     [
@@ -173,6 +185,43 @@ function renderOverview() {
     : '<tr><td colspan="6" style="color:var(--muted)">暂无记录，先执行一次一键流程</td></tr>';
 }
 
+const TASK_KEYS = ['collect', 'incremental', 'full', 'speed'];
+
+/**
+ * 任务行状态：运行中的任务显示进度，其它任务显示上一次结果；
+ * 停止按钮只对正在运行的那一行可用。
+ */
+function renderTasks() {
+  const job = app.job;
+  const running = job?.status === 'running';
+  for (const key of TASK_KEYS) {
+    const row = $(`.task[data-task="${key}"]`);
+    if (!row) continue;
+    const badge = $('[data-task-state]', row);
+    const start = $('[data-start]', row);
+    const stop = $('[data-stop]', row);
+    const mine = job?.task === key;
+    const isRunning = running && mine;
+    row.classList.toggle('is-running', isRunning);
+
+    let text = '空闲';
+    let cls = '';
+    if (isRunning) {
+      const progress = job.progress;
+      text = progress?.total ? `运行中 ${Math.round((progress.done / progress.total) * 100)}%` : '运行中';
+      cls = 'is-running';
+    } else if (mine && job) {
+      const status = jobStatusText(job);
+      text = status.text;
+      cls = status.cls;
+    }
+    badge.textContent = text;
+    badge.className = `badge ${cls}`.trim();
+    start.disabled = running;
+    stop.disabled = !isRunning;
+  }
+}
+
 function renderJob() {
   const job = app.job;
   const status = jobStatusText(job);
@@ -197,13 +246,11 @@ function renderJob() {
     $('#progress-count').textContent = '';
   }
 
-  const running = job?.status === 'running';
-  ['#btn-run-incremental', '#btn-run-full', '#btn-run-speed'].forEach((id) => {
-    const el = $(id);
-    if (el) el.disabled = running;
-  });
-  $('#btn-test').disabled = running;
-  $('#btn-check-all').disabled = running;
+  renderTasks();
+  const busy = job?.status === 'running';
+  $('#btn-test').disabled = busy;
+  $('#btn-test-stop').disabled = !(busy && job.task === 'speed');
+  $('#btn-check-all').disabled = busy;
 }
 
 function renderLogs() {
@@ -421,8 +468,6 @@ function fillSettingsForm(settings) {
   $('#s-tr-username').value = tr.username ?? '';
   $('#s-tr-password').value = tr.password ?? '';
 
-  $('#s-tracker-enabled').value = String(settings.tracker?.enabled ?? true);
-
   $('#s-reload-enabled').value = String(reload.enabled !== false);
   $('#s-reload-mode').value = reload.mode ?? 'auto';
   $('#s-c-qbittorrent').value = reload.containers?.qbittorrent ?? '';
@@ -436,11 +481,10 @@ function fillSettingsForm(settings) {
   $('#s-concurrency').value = settings.cfCheck.concurrency;
   $('#s-useCustomDns').value = String(settings.cfCheck.useCustomDns !== false);
   $('#s-dnsServers').value = (settings.cfCheck.dnsServers ?? []).join(', ');
-  $('#s-inc-enabled').value = String(settings.schedule.incrementalEnabled ?? false);
+  $('#s-inc-enabled').checked = Boolean(settings.schedule.incrementalEnabled);
   $('#s-inc-minutes').value = settings.schedule.incrementalMinutes ?? 360;
-  $('#s-full-enabled').value = String(settings.schedule.fullEnabled ?? false);
+  $('#s-full-enabled').checked = Boolean(settings.schedule.fullEnabled);
   $('#s-full-days').value = settings.schedule.fullDays ?? 30;
-  $('#s-runOnStart').value = String(settings.schedule.runOnStart);
   updateNextRun();
   renderClientStatus();
 }
@@ -463,9 +507,6 @@ function collectSettingsForm() {
         username: $('#s-tr-username').value,
         password: $('#s-tr-password').value,
       },
-    },
-    tracker: {
-      enabled: $('#s-tracker-enabled').value === 'true',
     },
     cfCheck: {
       mode: $('#s-mode').value,
@@ -490,11 +531,10 @@ function collectSettingsForm() {
       local: true,
     },
     schedule: {
-      incrementalEnabled: $('#s-inc-enabled').value === 'true',
+      incrementalEnabled: $('#s-inc-enabled').checked,
       incrementalMinutes: Number($('#s-inc-minutes').value) || 360,
-      fullEnabled: $('#s-full-enabled').value === 'true',
+      fullEnabled: $('#s-full-enabled').checked,
       fullDays: Number($('#s-full-days').value) || 30,
-      runOnStart: $('#s-runOnStart').value === 'true',
     },
   };
 }
@@ -542,48 +582,82 @@ function updateNextRun() {
 
 /* ------------------------------ 交互事件 ------------------------------ */
 
-const RUN_ACTIONS = {
-  incremental: { flags: { syncTrackers: true, checkCf: true, speedTest: false, apply: true }, mode: 'incremental' },
-  full: { flags: { syncTrackers: false, checkCf: true, speedTest: false, apply: true }, mode: 'full' },
-  speed: { flags: { syncTrackers: false, checkCf: false, speedTest: true, apply: true }, mode: 'incremental' },
+const FULL_FLAGS = { syncTrackers: true, checkCf: true, speedTest: false, apply: true };
+const SPEED_FLAGS = { syncTrackers: false, checkCf: false, speedTest: true, apply: true };
+
+const TASKS = {
+  collect: {
+    label: '立即采集',
+    run: () => api('/api/trackers/sync', { method: 'POST' }),
+  },
+  incremental: {
+    label: '增量扫描',
+    run: () =>
+      api('/api/run', {
+        method: 'POST',
+        body: {
+          task: 'incremental',
+          mode: 'incremental',
+          flags: { ...FULL_FLAGS },
+          test: collectTestForm(),
+        },
+      }),
+  },
+  full: {
+    label: '全量采集',
+    confirm: () => {
+      const last = app.overview?.lastFullAt;
+      return window.confirm(
+        last
+          ? `已在 ${fmtDateTime(last)} 执行过全量采集。\n\n全量采集会重新检测列表内全部域名，耗时较长，不建议重复运行。\n\n确定继续？`
+          : '全量采集会采集 tracker 并重新检测列表内全部域名，耗时较长，通常只需要跑一次。\n\n确定开始？',
+      );
+    },
+    run: () =>
+      api('/api/run', {
+        method: 'POST',
+        body: {
+          task: 'full',
+          mode: 'full',
+          flags: { ...FULL_FLAGS },
+          test: collectTestForm(),
+        },
+      }),
+  },
+  speed: {
+    label: '重新测速',
+    run: () =>
+      api('/api/run', {
+        method: 'POST',
+        body: { task: 'speed', mode: 'incremental', flags: SPEED_FLAGS, test: collectTestForm() },
+      }),
+  },
 };
 
-async function startRun(kind) {
-  const action = RUN_ACTIONS[kind];
-  if (!action) return;
+async function startTask(kind) {
+  const task = TASKS[kind];
+  if (!task) return;
+  if (task.confirm && !task.confirm()) return;
   try {
     app.logs = [];
     renderLogs();
-    await api('/api/run', {
-      method: 'POST',
-      body: { flags: action.flags, mode: action.mode, test: collectTestForm() },
-    });
-    toast(
-      kind === 'full' ? '全量复查已启动' : kind === 'speed' ? '重新测速已启动' : '增量扫描已启动',
-      'ok',
-    );
+    const data = await task.run();
+    if (data?.job) applyJob(data.job, { resetLogs: true });
+    toast(`${task.label}已启动`, 'ok');
   } catch (error) {
     toast(error.message, 'error');
   }
 }
 
-$('#btn-run-incremental')?.addEventListener('click', () => startRun('incremental'));
-$('#btn-run-full')?.addEventListener('click', () => startRun('full'));
-$('#btn-run-speed')?.addEventListener('click', () => startRun('speed'));
-
-async function syncTrackers() {
-  try {
-    await api('/api/trackers/sync', { method: 'POST' });
-    toast('tracker 采集任务已启动', 'ok');
-  } catch (error) {
-    toast(error.message, 'error');
+document.addEventListener('click', (event) => {
+  const start = event.target.closest('button[data-start]');
+  if (start) {
+    startTask(start.dataset.start);
+    return;
   }
-}
-
-$('#btn-sync-trackers')?.addEventListener('click', syncTrackers);
-$('#btn-sync-trackers-2')?.addEventListener('click', syncTrackers);
-
-$('#btn-full-check')?.addEventListener('click', () => startRun('full'));
+  const stop = event.target.closest('button[data-stop]');
+  if (stop) stopJob();
+});
 
 document.addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-test-client]');
@@ -617,8 +691,16 @@ async function stopJob() {
   }
 }
 
-$('#btn-stop').addEventListener('click', stopJob);
-$('#btn-stop-2').addEventListener('click', stopJob);
+$('#btn-test-stop').addEventListener('click', stopJob);
+
+$('#btn-logout').addEventListener('click', async () => {
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // 忽略：即使失败也直接回登录页
+  }
+  location.replace('/login');
+});
 
 $('#btn-test').addEventListener('click', async () => {
   try {
@@ -797,8 +879,17 @@ function connectEvents() {
     const payload = JSON.parse(event.data);
     applyJob(payload.job);
     const status = payload.job?.status;
-    if (status === 'done') toast('任务完成', 'ok');
-    else if (status === 'error') toast(payload.job.error ?? '任务失败', 'error');
+    if (status === 'done') {
+      const enabled = payload.job?.result?.schedule?.enabled;
+      if (enabled) {
+        const inc = $('#s-inc-enabled');
+        if (inc) inc.checked = true;
+      }
+      if (payload.job?.task === 'collect') toast(enabled ? '采集完成，已自动开启增量定时' : '采集完成', 'ok');
+      else toast('任务完成', 'ok');
+    } else if (status === 'error') {
+      toast(payload.job.error ?? '任务失败', 'error');
+    }
     await refreshAll();
     if (app.view === 'hosts') loadHosts();
   });

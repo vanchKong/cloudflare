@@ -86,12 +86,17 @@ export function transmissionCandidates(raw) {
   return paths.map((path) => `${url.origin}${path}`);
 }
 
+// 只保留能解析出域名主机的 tracker 协议：udp 也要收，
+// 否则大量私有站点/公共 tracker 只写 udp://，采集结果会是 0 个域名
+const TRACKER_PROTOCOLS = new Set(['http:', 'https:', 'udp:']);
+
 export function trackerHost(url) {
   try {
     const parsed = new URL(url);
-    if (!/^https?:$/.test(parsed.protocol)) return null;
+    if (!TRACKER_PROTOCOLS.has(parsed.protocol)) return null;
     const host = parsed.hostname.toLowerCase();
     if (!host.includes('.') || net.isIP(host)) return null;
+    if (host === 'localhost' || host.endsWith('.local')) return null;
     return host;
   } catch {
     return null;
@@ -273,7 +278,14 @@ export async function fetchQbittorrentTrackers(config, ctx) {
   }
 
   const hosts = aggregate(trackers);
-  ctx?.log?.(`✅ qBittorrent：解析出 ${hosts.length} 个 tracker 域名`);
+  if (!hosts.length) {
+    ctx?.log?.(
+      `⚠️ qBittorrent：${count} 个种子，但 ${trackers.length} 条 tracker 里没有可解析的域名（纯 IP / DHT / LSD 会被忽略）`,
+      'warn',
+    );
+  } else {
+    ctx?.log?.(`✅ qBittorrent：解析出 ${hosts.length} 个 tracker 域名`);
+  }
   return { torrents: count, trackers: hosts };
 }
 
@@ -360,7 +372,14 @@ export async function fetchTransmissionTrackers(config, ctx) {
   }
 
   const hosts = aggregate(raw);
-  ctx?.log?.(`✅ Transmission：解析出 ${hosts.length} 个 tracker 域名`);
+  if (!hosts.length) {
+    ctx?.log?.(
+      `⚠️ Transmission：${torrents.length} 个种子，但 ${raw.length} 条 tracker 里没有可解析的域名（纯 IP / DHT / LSD 会被忽略）`,
+      'warn',
+    );
+  } else {
+    ctx?.log?.(`✅ Transmission：解析出 ${hosts.length} 个 tracker 域名`);
+  }
   return { torrents: torrents.length || stats.torrentCount || 0, trackers: hosts };
 }
 

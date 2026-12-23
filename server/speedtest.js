@@ -96,6 +96,36 @@ function parseCidr(text) {
   };
 }
 
+const CF_NETWORKS = new Map();
+
+function cloudflareNetworks(version) {
+  if (!CF_NETWORKS.has(version)) {
+    const list = version === 6 ? FALLBACK_V6 : FALLBACK_V4;
+    CF_NETWORKS.set(version, list.map((item) => parseCidr(item)));
+  }
+  return CF_NETWORKS.get(version);
+}
+
+/**
+ * 判断一个 IP 是否落在 Cloudflare 官方网段内，用于托管检测：
+ * 解析结果在 CF 网段即可确认域名由 CF 托管（不依赖 443 端口是否有 HTTP 服务）。
+ */
+export function isCloudflareIp(address) {
+  const text = String(address ?? '').trim();
+  if (!text) return false;
+  const version = text.includes(':') ? 6 : 4;
+  let value;
+  try {
+    value = version === 6 ? v6ToBig(text) : v4ToBig(text);
+  } catch {
+    return false;
+  }
+  return cloudflareNetworks(version).some((cidr) => {
+    const mask = ((1n << BigInt(cidr.prefix)) - 1n) << BigInt(cidr.hostBits);
+    return (value & mask) === cidr.base;
+  });
+}
+
 function randomBelow(limit) {
   if (limit <= 1n) return 0n;
   const bytes = Math.ceil(limit.toString(2).length / 8);

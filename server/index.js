@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { handleApi, sendApiError } from './api.js';
+import { authEnabled, isAuthenticated } from './auth.js';
 import { APPLY_SCRIPT_FILE, HOSTS_FILE, ensureApplyScript } from './hosts.js';
 import { jobs } from './job.js';
 import { startScheduler } from './scheduler.js';
@@ -26,7 +27,8 @@ const MIME = {
 };
 
 function serveStatic(req, res, url) {
-  const relative = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+  const alias = url.pathname === '/' ? '/index.html' : url.pathname === '/login' ? '/login.html' : url.pathname;
+  const relative = decodeURIComponent(alias);
   const target = path.join(WEB_DIR, relative);
   if (!target.startsWith(WEB_DIR)) {
     res.writeHead(403);
@@ -58,9 +60,38 @@ function serveStatic(req, res, url) {
   });
 }
 
+const PUBLIC_PATHS = new Set([
+  '/login',
+  '/login.html',
+  '/api/auth/login',
+  '/api/auth/logout',
+  '/api/auth/status',
+  '/api/health',
+]);
+const PUBLIC_ASSET = /\.(css|js|svg|ico|png|woff2?)$/i;
+
+function needsAuth(req, url) {
+  if (!authEnabled()) return false;
+  if (PUBLIC_PATHS.has(url.pathname) || PUBLIC_ASSET.test(url.pathname)) return false;
+  return !isAuthenticated(req);
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
   try {
+    if (needsAuth(req, url)) {
+      if (url.pathname.startsWith('/api/')) {
+        res.writeHead(401, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify({ error: '未登录或登录已过期', auth: true }));
+      } else {
+        res.writeHead(302, { Location: '/login' });
+        res.end();
+      }
+      return;
+    }
     if (url.pathname.startsWith('/api/')) {
       await handleApi(req, res, url);
       return;
@@ -110,6 +141,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  ▸ 产物目录   ${OUT_DIR}`);
   console.log(`  ▸ hosts 文件 ${HOSTS_FILE}${writable ? '（可写）' : '（不可写，仅输出片段文件）'}`);
   console.log(`  ▸ 应用脚本   ${APPLY_SCRIPT_FILE}`);
+  console.log(`  ▸ 访问密码   ${authEnabled() ? '已启用（WEB_PASSWORD）' : '未设置，公开访问'}`);
   console.log('');
 });
 

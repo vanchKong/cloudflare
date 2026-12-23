@@ -23,6 +23,7 @@ class JobManager extends EventEmitter {
     return {
       id: job.id,
       type: job.type,
+      task: job.task,
       label: job.label,
       status: job.status,
       startedAt: job.startedAt,
@@ -57,7 +58,7 @@ class JobManager extends EventEmitter {
     this.emitEvent({ kind: 'progress', jobId: this.current?.id ?? null, progress });
   }
 
-  start(type, label, runner) {
+  start(type, label, runner, meta = {}) {
     if (this.current) {
       const error = new Error('已有任务正在运行，请先停止或等待其完成');
       error.status = 409;
@@ -66,6 +67,7 @@ class JobManager extends EventEmitter {
     const job = {
       id: (this.seq += 1),
       type,
+      task: meta.task ?? type,
       label,
       status: 'running',
       startedAt: Date.now(),

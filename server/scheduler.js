@@ -43,14 +43,17 @@ function trigger(kind) {
   markRun(kind);
   const full = kind === 'full';
   const flags = {
-    syncTrackers: !full,
+    syncTrackers: true,
     checkCf: true,
     speedTest: false,
     apply: true,
   };
   try {
-    jobs.start('schedule', full ? '定时全量复查（仅已入列表域名）' : '定时增量扫描（采集新 tracker）', (ctx) =>
-      runPipeline({ flags, mode: full ? 'full' : 'incremental' }, ctx),
+    jobs.start(
+      'schedule',
+      full ? '定时全量采集' : '定时增量扫描',
+      (ctx) => runPipeline({ flags, mode: full ? 'full' : 'incremental' }, ctx),
+      { task: kind },
     );
   } catch (error) {
     jobs.log(`⚠️ 定时任务启动失败：${error.message}`, 'warn');
@@ -82,9 +85,6 @@ export function startScheduler() {
   const last = runs();
   if (schedule.incrementalEnabled && !last.incremental) markRun('incremental');
   if (schedule.fullEnabled && !last.full) markRun('full');
-  if (schedule.runOnStart) {
-    trigger('incremental');
-  }
   setInterval(tick, TICK_MS).unref();
 }
 

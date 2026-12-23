@@ -10,9 +10,10 @@
 
 | 模块 | 能力 |
 | --- | --- |
-| 域名来源 | qB / TR 自动采集 tracker（按域名聚合，过滤 `udp://`、纯 IP、`[DHT]`）；手动输入后自动检测 |
-| 托管检测 | 公共 DNS 解析真实 IP（绕过本地 hosts）→ 直连读 `server` 头；配置了代理时，直连失败再走代理一次 |
-| 增量复查 | 增量扫描只测新域名；另有一条低频「全量复查」重测列表内全部域名 |
+| 访问控制 | 设置 `WEB_PASSWORD` 后启用密码登录（会话 Cookie，7 天有效），留空则公开访问 |
+| 域名来源 | qB / TR 自动采集 tracker（按域名聚合，收 udp/http/https，过滤纯 IP、`[DHT]`）；手动输入后自动检测 |
+| 托管检测 | 公共 DNS 解析真实 IP（绕过本地 hosts）→ 落在 CF 官方网段直接判定托管；不在网段的再读 `server` 头，失败可选代理 |
+| 任务 | 立即采集 / 增量扫描 / 全量采集 / 重新测速，各自带运行中状态与停止按钮 |
 | 优选测速 | 官方网段加权取样 → TCP 握手延迟 → HTTP TTFB → 真实下载测速，带总时长预算 |
 | hosts 写入 | 任务结束自动写入，只替换受管区块，域名去重排序，附冲突检查 |
 | 写入后动作 | 受管区块内容变化时，qB/TR 走 API 重新汇报（不重启），MP/IYUU 重启容器 |
@@ -47,6 +48,8 @@ services:
       - DATA_DIR=/data
       - HOSTS_FILE=/hosts
       - DOCKER_SOCKET=/var/run/docker.sock
+      # Web 访问密码：留空或删除该行则不校验
+      - WEB_PASSWORD=${WEB_PASSWORD:-}
     volumes:
       - ./data:/data
       - /etc/hosts:/hosts
@@ -68,7 +71,8 @@ NODE_IMAGE=node:22-alpine docker compose build
 
 1. **设置 → 下载器**：填 qBittorrent / Transmission 地址与账号，点「测试连接」。
 2. **写入后动作**：按需填 qB / TR / MoviePilot / IYUU 的容器名（留空则不处理）。
-3. 概览 → 点「增量扫描」完成首轮采集与写入；之后按需配置两个定时任务。
+3. **概览 → 立即采集**：把 tracker 域名取回列表；第一次成功后会自动打开「增量扫描」定时，之后无需再手动开启。
+4. **全量采集**只在需要整体重测时点一次（有确认提示，跑过之后不建议重复运行）。
 
 任务结束会自动写入宿主机 hosts，不需要再手动点写入。页面支持 hash 直达：`#/overview`、`#/test`、`#/domains`、`#/hosts`、`#/settings`。
 
@@ -96,12 +100,13 @@ NODE_IMAGE=node:22-alpine docker compose build
 
 ### 域名与检测规则
 
-- **两个来源**：tracker 自动采集、手动输入（添加即自动检测）。
+- **两个来源**：tracker 自动采集、手动输入（添加即自动检测）。采集会收 `http://` / `https://` / `udp://` 的 tracker 域名，纯 IP、`[DHT]`、`[LSD]` 等没有域名的主机会被忽略。
 - **删除**：只移除记录，不影响已写入的 hosts；下次采集到同一域名会重新加入并重新检测。想让它立刻从 hosts 消失，删完再执行一次写入即可。只想暂时不处理，请用列表里的启用开关，而不是删除。
-- **两条定时**：
+- **两个任务**：
   - **增量扫描**（默认每 6 小时）：走下载器采集 tracker，只检测从未检测过的域名；
-  - **全量复查**（默认每 30 天）：不连下载器，对列表内全部域名重新检测。
-  - 两者都会在结束后自动重写 hosts；也可随时在概览手动触发。
+  - **全量采集**（默认每 30 天）：同样先采集 tracker，再把列表内全部域名重新检测一遍；
+  - 两者都会在结束后自动重写 hosts；也可在概览随时手动执行（全量采集会先弹确认）。
+- **托管判定**：公共 DNS 解析出的 IP 落在 Cloudflare 官方网段即判定为 CF 托管——只跑 UDP 的 tracker 域名不一定开放 443，靠这个方式才不会漏判；不在 CF 网段的才去读 `server` 头确认。
 - **代理**（设置 → 检测代理，只填地址即生效）：作用是提高检测准确率——直连拿不到结果时再走一遍代理。留空则完全跳过这一步。
   - 代理只用于**检测**，不参与测速（测速必须直连才有意义）。
   - 代理路径由代理服务器解析域名并建立隧道，**不读本地 hosts**；因此无论是否 host 网络，代理检测的结果都不会因为 hosts 已写入优选 IP 而被污染。
@@ -127,15 +132,19 @@ NODE_IMAGE=node:22-alpine docker compose build
 | `DATA_DIR` | `/data` | 配置、状态、产物所在目录 |
 | `HOSTS_FILE` | `/etc/hosts` | 写入目标；挂载宿主 hosts 时设为 `/host/hosts` |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket，用于重启容器 |
+| `WEB_PASSWORD` | 空 | Web 访问密码；留空则不做校验（内网使用可留空） |
 
 ### 主要接口
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| POST | `/api/auth/login` | 密码登录（`WEB_PASSWORD`），成功后写会话 Cookie |
+| POST | `/api/auth/logout` | 退出登录 |
+| GET | `/api/auth/status` | 是否启用鉴权 / 当前是否已登录 |
 | GET | `/api/overview` | 概览（最优 IP、统计、客户端状态、任务状态） |
-| POST | `/api/run` | 一键流程（`flags` + `test` + `full`） |
+| POST | `/api/run` | 任务（`task` + `mode` + `flags` + `test`） |
 | POST | `/api/test` | 只测速 |
-| POST | `/api/trackers/sync` | 从 qBittorrent / Transmission 采集 tracker |
+| POST | `/api/trackers/sync` | 立即采集：从 qBittorrent / Transmission 采集 tracker |
 | POST | `/api/clients/test` | 下载器连通性测试 |
 | POST | `/api/domains/check` | 托管检测（给定域名或全部启用域名） |
 | GET/POST/DELETE/PATCH | `/api/domains` | 域名增删改查 |
@@ -150,7 +159,7 @@ NODE_IMAGE=node:22-alpine docker compose build
 
 - **检测结果全是「未知」？** 先确认能直连 443；Clash 等 fake-ip 环境会自动跳过 `198.18.x.x` 保留地址改用系统 DNS，仍失败再配置代理。
 - **每次都要重启容器吗？** 不需要。只有受管区块变化时才动作，且 qB/TR 默认只重新汇报。
-- **Web 暴露在公网安全吗？** 没有鉴权，host 网络下直接用宿主端口，请用防火墙限制来源或只在内网访问。
+- **Web 暴露在公网安全吗？** 设置 `WEB_PASSWORD` 后所有页面与接口都需要登录（`/login` 除外），仍建议配合防火墙限制来源；留空时是完全没有鉴权的。
 - **配置和记录在哪？** 全在 `/data`：`settings.json`、`state.json`、`output/`。备份该目录即可迁移。
 
 > 早期基于 `cfst.sh` 的教程已从本文移除，避免与上面的 Docker 方案冲突；如需查阅可从 git 历史恢复，新部署请只按本文操作。

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 
 import { checkDomains } from './cfcheck.js';
+import { authEnabled, clearSessionCookie, createSessionCookie, isAuthenticated, verifyPassword } from './auth.js';
 import { syncEnabledTrackers, testClient } from './clients.js';
 import { dockerAvailable, listContainers } from './docker.js';
 import {
@@ -42,11 +43,12 @@ import { parseProxy } from './transport.js';
 
 const VERSION = '1.1.0';
 
-function sendJson(res, status, payload) {
+function sendJson(res, status, payload, headers = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...headers,
   });
   res.end(body);
 }
@@ -82,12 +84,14 @@ function overview() {
   const selection = currentSelection();
   return {
     version: VERSION,
+    auth: { enabled: authEnabled() },
     settings,
     bestIp: state.bestIp,
     best: state.best,
     lastRun: state.lastRun,
     lastApply: state.lastApply,
     lastTest: state.lastTest ?? null,
+    lastFullAt: state.lastFullAt ?? null,
     trackerSync: state.trackerSync ?? null,
     lastReload: state.lastReload ?? null,
     clients: state.clients ?? {},
@@ -152,19 +156,52 @@ function currentFragment() {
   };
 }
 
-function startJob(type, label, runner) {
+function startJob(type, label, runner, meta = {}) {
   try {
-    return jobs.start(type, label, runner);
+    return jobs.start(type, label, runner, meta);
   } catch (error) {
     error.status = error.status ?? 409;
     throw error;
   }
 }
 
+/**
+ * 首次采集成功后自动打开增量定时：之后无需再手动开启，
+ * 后续新增的 tracker 域名会由增量任务持续跟进。
+ */
+function enableIncrementalSchedule() {
+  const { schedule } = getSettings();
+  if (schedule.incrementalEnabled) return null;
+  updateSettings({ schedule: { incrementalEnabled: true } });
+  markScheduleChanged();
+  const next = nextRuns();
+  return { enabled: true, nextRunAt: next.incremental ?? null };
+}
+
 export async function handleApi(req, res, url) {
   const path = url.pathname.replace(/\/+$/, '') || '/api';
   const method = req.method ?? 'GET';
   const body = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? await readBody(req) : {};
+
+  /* ---------------- 鉴权 ---------------- */
+  if (path === '/api/auth/status' && method === 'GET') {
+    return sendJson(res, 200, { enabled: authEnabled(), authenticated: isAuthenticated(req) });
+  }
+
+  if (path === '/api/auth/login' && method === 'POST') {
+    if (!authEnabled()) return sendJson(res, 200, { ok: true, enabled: false });
+    if (!verifyPassword(body.password)) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const error = new Error('密码错误');
+      error.status = 401;
+      throw error;
+    }
+    return sendJson(res, 200, { ok: true, enabled: true }, { 'Set-Cookie': createSessionCookie(req) });
+  }
+
+  if (path === '/api/auth/logout' && method === 'POST') {
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie(req) });
+  }
 
   /* ---------------- 概览 / 任务 ---------------- */
   if (path === '/api/health' && method === 'GET') {
@@ -206,10 +243,13 @@ export async function handleApi(req, res, url) {
   if (path === '/api/run' && method === 'POST') {
     if (body.flags) updateSettings({ run: body.flags });
     const mode = body.mode ?? (body.full ? 'full' : 'incremental');
-    const label =
-      mode === 'full' ? '全量复查' : body.flags?.speedTest && !body.flags?.checkCf ? '重新测速' : '增量扫描';
-    const job = startJob('pipeline', label, (ctx) =>
-      runPipeline({ flags: body.flags, test: body.test, mode }, ctx),
+    const task = body.task ?? (mode === 'full' ? 'full' : body.flags?.speedTest && !body.flags?.checkCf ? 'speed' : 'incremental');
+    const label = task === 'full' ? '全量采集' : task === 'speed' ? '重新测速' : '增量扫描';
+    const job = startJob(
+      'pipeline',
+      label,
+      (ctx) => runPipeline({ flags: body.flags, test: body.test, mode }, ctx),
+      { task },
     );
     return sendJson(res, 202, { job });
   }
@@ -217,16 +257,21 @@ export async function handleApi(req, res, url) {
   if (path === '/api/test' && method === 'POST') {
     const settings = getSettings();
     const options = { ...settings.test, ...(body.test ?? {}) };
-    const job = startJob('speedtest', '纯测速', async (ctx) => {
-      const outcome = await runSpeedTest(options, ctx);
-      const best = outcome.results[0];
-      setBestIp(best);
-      const state = getState();
-      state.lastResults = outcome.results;
-      state.lastTest = { at: new Date().toISOString(), tested: outcome.tested, alive: outcome.alive, options };
-      saveState();
-      return { best, results: outcome.results, tested: outcome.tested, alive: outcome.alive };
-    });
+    const job = startJob(
+      'speedtest',
+      '纯测速',
+      async (ctx) => {
+        const outcome = await runSpeedTest(options, ctx);
+        const best = outcome.results[0];
+        setBestIp(best);
+        const state = getState();
+        state.lastResults = outcome.results;
+        state.lastTest = { at: new Date().toISOString(), tested: outcome.tested, alive: outcome.alive, options };
+        saveState();
+        return { best, results: outcome.results, tested: outcome.tested, alive: outcome.alive };
+      },
+      { task: 'speed' },
+    );
     return sendJson(res, 202, { job });
   }
 
@@ -253,13 +298,24 @@ export async function handleApi(req, res, url) {
   /* ---------------- 下载器与 tracker ---------------- */
   if (path === '/api/trackers/sync' && method === 'POST') {
     const settings = getSettings();
-    const job = startJob('trackers', '采集 tracker', async (ctx) => {
-      const outcome = await syncEnabledTrackers(settings, ctx);
-      for (const [key, value] of Object.entries(outcome.stats)) setClientStatus(key, value);
-      const merged = mergeTrackers(outcome.trackers);
-      ctx.log(`🔗 tracker 采集完成：${merged.total} 个域名（新增 ${merged.added}，清理 ${merged.removed}）`);
-      return { ...merged, stats: outcome.stats };
-    });
+    const job = startJob(
+      'trackers',
+      '立即采集',
+      async (ctx) => {
+        const outcome = await syncEnabledTrackers(settings, ctx);
+        for (const [key, value] of Object.entries(outcome.stats)) setClientStatus(key, value);
+        const merged = mergeTrackers(outcome.trackers);
+        if (merged.total) {
+          ctx.log(`🔗 采集完成：${merged.total} 个 tracker 域名（新增 ${merged.added}，清理 ${merged.removed}）`);
+        } else {
+          ctx.log('⚠️ 没有解析到任何 tracker 域名：确认下载器里已有种子，且种子 tracker 已生效', 'warn');
+        }
+        const schedule = merged.total ? enableIncrementalSchedule() : null;
+        if (schedule) ctx.log('⏱️ 已自动开启增量扫描定时，后续新域名会自动跟进');
+        return { ...merged, stats: outcome.stats, schedule };
+      },
+      { task: 'collect' },
+    );
     return sendJson(res, 202, { job });
   }
 

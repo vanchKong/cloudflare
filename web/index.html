@@ -29,6 +29,7 @@
         <span class="label">任务</span>
         <strong id="pill-job-text">空闲</strong>
       </div>
+      <button class="btn tiny ghost" id="btn-logout" hidden>退出登录</button>
     </div>
   </header>
 
@@ -75,20 +76,52 @@
         <article class="card">
           <header class="card-head">
             <h2>任务</h2>
-            <p>三个动作都会自动写入 hosts，不需要手动提交</p>
+            <p>同一时刻只跑一个任务，结束后自动写入 hosts</p>
           </header>
-          <div class="actions">
-            <button class="btn primary" id="btn-run-incremental">增量扫描</button>
-            <button class="btn ghost" id="btn-run-full">全量复查</button>
-            <button class="btn ghost" id="btn-run-speed">重新测速</button>
-            <button class="btn ghost" id="btn-stop">停止任务</button>
-          </div>
-          <div class="flag-list">
-            <p class="hint">
-              增量扫描：走下载器采集新 tracker，只检测从未测过的域名。<br>
-              全量复查：不连下载器，对列表内全部域名重新检测（建议每月一次）。<br>
-              重新测速：只更新最优 IP 并重写 hosts，不重新检测域名。
-            </p>
+          <div class="task-list">
+            <div class="task" data-task="collect">
+              <div class="task-main">
+                <div class="task-title">立即采集<span class="badge" data-task-state>空闲</span></div>
+                <p class="task-desc">只从 qB / TR 读取 tracker 域名，不做检测也不写 hosts；首次成功后自动开启增量定时</p>
+              </div>
+              <div class="btn-group">
+                <button class="btn ghost" data-start="collect">执行</button>
+                <button class="btn ghost" data-stop="collect" disabled>停止</button>
+              </div>
+            </div>
+
+            <div class="task" data-task="incremental">
+              <div class="task-main">
+                <div class="task-title">增量扫描<span class="badge" data-task-state>空闲</span></div>
+                <p class="task-desc">采集新 tracker，只检测从未检测过的域名，结束后写 hosts</p>
+              </div>
+              <div class="btn-group">
+                <button class="btn primary" data-start="incremental">执行</button>
+                <button class="btn ghost" data-stop="incremental" disabled>停止</button>
+              </div>
+            </div>
+
+            <div class="task" data-task="full">
+              <div class="task-main">
+                <div class="task-title">全量采集<span class="badge" data-task-state>空闲</span></div>
+                <p class="task-desc">重新检测列表内全部域名，耗时较长；<span id="full-last">尚未运行过</span></p>
+              </div>
+              <div class="btn-group">
+                <button class="btn ghost" data-start="full">执行</button>
+                <button class="btn ghost" data-stop="full" disabled>停止</button>
+              </div>
+            </div>
+
+            <div class="task" data-task="speed">
+              <div class="task-main">
+                <div class="task-title">重新测速<span class="badge" data-task-state>空闲</span></div>
+                <p class="task-desc">只更新优选 IP 并重写 hosts，不重新检测域名</p>
+              </div>
+              <div class="btn-group">
+                <button class="btn ghost" data-start="speed">执行</button>
+                <button class="btn ghost" data-stop="speed" disabled>停止</button>
+              </div>
+            </div>
           </div>
           <p class="hint" id="run-hint"></p>
         </article>
@@ -151,9 +184,11 @@
           </label>
         </div>
         <div class="actions">
-          <button class="btn primary" id="btn-test">开始测速</button>
+          <div class="btn-group">
+            <button class="btn primary" id="btn-test">开始测速</button>
+            <button class="btn ghost" id="btn-test-stop" disabled>停止</button>
+          </div>
           <button class="btn ghost" id="btn-test-save">保存为默认参数</button>
-          <button class="btn ghost" id="btn-stop-2">停止任务</button>
         </div>
       </article>
 
@@ -211,7 +246,6 @@
             <option value="unknown">检测失败</option>
           </select>
           <button class="btn ghost" id="btn-check-all">检测托管状态</button>
-          <button class="btn ghost" id="btn-sync-trackers">采集 tracker</button>
         </div>
         <div class="table-wrap tall">
           <table class="table" id="domain-table">
@@ -229,20 +263,17 @@
 
     <!-- Hosts -->
     <section class="view" data-view="hosts">
-      <div class="">
-        <article class="card">
-          <header class="card-head">
-            <h2>受管区块</h2>
-            <p>只替换 <code>cfst-opt:managed</code> 标记之间的内容，宿主机其它记录不受影响</p>
-          </header>
-          <pre class="code" id="hosts-fragment">--</pre>
-          <div class="actions">
-            <button class="btn ghost" id="btn-hosts-refresh">刷新</button>
-          </div>
-          <p class="hint">任务执行完成后会自动写入宿主机 hosts，这里只用于查看结果。</p>
-        </article>
-
+      <article class="card">
+        <header class="card-head">
+          <h2>受管区块</h2>
+          <p>只替换 <code>cfst-opt:managed</code> 标记之间的内容，宿主机其它记录不受影响</p>
+        </header>
+        <pre class="code" id="hosts-fragment">--</pre>
+        <div class="actions">
+          <button class="btn ghost" id="btn-hosts-refresh">刷新</button>
         </div>
+        <p class="hint">任务执行完成后会自动写入宿主机 hosts，这里只用于查看结果。</p>
+      </article>
 
       <article class="card">
         <header class="card-head">
@@ -318,19 +349,30 @@
       <div class="col-2">
         <article class="card">
           <header class="card-head">
-            <h2>Tracker 检测</h2>
-            <p>按域名聚合：增量扫描只测新域名，全量复查重测列表内全部域名</p>
+            <h2>托管判定与写入</h2>
+            <p>决定哪些域名进入 hosts；写入在任务结束时自动完成</p>
           </header>
           <div class="form-grid compact">
-            <label class="field"><span>采集 tracker</span>
-              <select id="s-tracker-enabled"><option value="true">开启</option><option value="false">关闭</option></select>
+            <label class="field"><span>判定模式</span>
+              <select id="s-mode">
+                <option value="auto">auto：只写入确认托管在 CF 的域名</option>
+                <option value="off">off：不判断，全部启用域名都写入</option>
+              </select>
+            </label>
+            <label class="field"><span>检测超时 (ms)</span><input type="number" id="s-timeoutMs" min="1000" step="500"></label>
+            <label class="field"><span>重试次数</span><input type="number" id="s-retries" min="1" max="5"></label>
+            <label class="field"><span>检测并发</span><input type="number" id="s-concurrency" min="1" max="32"></label>
+            <label class="field"><span>公共 DNS 解析</span>
+              <select id="s-useCustomDns">
+                <option value="true">开启（绕过本地 hosts）</option>
+                <option value="false">关闭（用系统解析）</option>
+              </select>
+            </label>
+            <label class="field"><span>检测 DNS 服务器（逗号分隔）</span>
+              <input type="text" id="s-dnsServers" placeholder="223.5.5.5, 119.29.29.29">
             </label>
           </div>
-          <div class="actions">
-            <button class="btn ghost" id="btn-sync-trackers-2">立即采集 tracker</button>
-            <button class="btn ghost" id="btn-full-check">全量复查</button>
-          </div>
-          <p class="hint">与种子数量无关：只检测去重后的 tracker 域名；未检测过的域名会在下次增量扫描时进入检测。</p>
+          <p class="hint">解析结果落在 Cloudflare 官方网段即视为托管在 CF，不再依赖 443 端口是否有响应。</p>
         </article>
 
         <article class="card">
@@ -363,49 +405,30 @@
 
       <article class="card">
         <header class="card-head">
-          <h2>托管判定与写入</h2>
-          <p>决定哪些域名进入 hosts</p>
-        </header>
-        <div class="form-grid">
-          <label class="field"><span>判定模式</span>
-            <select id="s-mode">
-              <option value="auto">auto：只写入实时检测确认托管在 CF 的域名</option>
-              <option value="off">off：不判断，全部启用域名都写入</option>
-            </select>
-          </label>
-          <label class="field"><span>检测超时 (ms)</span><input type="number" id="s-timeoutMs" min="1000" step="500"></label>
-          <label class="field"><span>重试次数</span><input type="number" id="s-retries" min="1" max="5"></label>
-          <label class="field"><span>检测并发</span><input type="number" id="s-concurrency" min="1" max="32"></label>
-          <label class="field"><span>公共 DNS 解析</span>
-            <select id="s-useCustomDns">
-              <option value="true">开启（绕过本地 hosts）</option>
-              <option value="false">关闭（用系统解析）</option>
-            </select>
-          </label>
-          <label class="field"><span>检测 DNS 服务器（逗号分隔）</span>
-            <input type="text" id="s-dnsServers" placeholder="223.5.5.5, 119.29.29.29">
-          </label>
-        </div>
-        <p class="hint">检测结果会同时用于写入 hosts；写入在任务结束时自动完成。</p>
-      </article>
-
-      <article class="card">
-        <header class="card-head">
           <h2>定时任务</h2>
-          <p>两个独立的定时：增量扫描走下载器，全量复查只针对已入列表的域名</p>
+          <p>立即采集执行过一次后，增量扫描会自动开启；全量采集建议低频运行</p>
         </header>
-        <div class="form-grid compact">
-          <label class="field"><span>增量扫描</span>
-            <select id="s-inc-enabled"><option value="false">关闭</option><option value="true">开启</option></select>
-          </label>
-          <label class="field"><span>增量间隔（分钟）</span><input type="number" id="s-inc-minutes" min="5" step="5"></label>
-          <label class="field"><span>全量复查</span>
-            <select id="s-full-enabled"><option value="false">关闭</option><option value="true">开启</option></select>
-          </label>
-          <label class="field"><span>全量间隔（天）</span><input type="number" id="s-full-days" min="1" step="1"></label>
-          <label class="field"><span>容器启动时执行一次增量</span>
-            <select id="s-runOnStart"><option value="false">关闭</option><option value="true">开启</option></select>
-          </label>
+        <div class="task-list">
+          <div class="task">
+            <div class="task-main">
+              <div class="task-title">增量扫描</div>
+              <p class="task-desc">采集新 tracker，只检测从未检测过的域名</p>
+            </div>
+            <div class="task-controls">
+              <label class="inline-check"><input type="checkbox" id="s-inc-enabled"> 开启</label>
+              <label class="mini-field"><span>间隔</span><input type="number" id="s-inc-minutes" min="5" step="5"><em>分钟</em></label>
+            </div>
+          </div>
+          <div class="task">
+            <div class="task-main">
+              <div class="task-title">全量采集</div>
+              <p class="task-desc">重新检测列表内全部域名，次数越多越耗时</p>
+            </div>
+            <div class="task-controls">
+              <label class="inline-check"><input type="checkbox" id="s-full-enabled"> 开启</label>
+              <label class="mini-field"><span>间隔</span><input type="number" id="s-full-days" min="1" step="1"><em>天</em></label>
+            </div>
+          </div>
         </div>
         <div class="actions">
           <button class="btn primary" id="btn-save-settings">保存设置</button>

@@ -10,17 +10,19 @@ services:
 
     environment:
       - TZ=Asia/Shanghai
-      - PORT=8080
+      - PORT=9101
       - DATA_DIR=/data
       # 容器直接维护宿主机 /etc/hosts 的受管区块
-      - HOSTS_FILE=/host/hosts
+      - HOSTS_FILE=/hosts
       - DOCKER_SOCKET=/var/run/docker.sock
+      # Web 访问密码：设置后打开页面需要登录；留空或删掉该行则不校验
+      - WEB_PASSWORD=${WEB_PASSWORD:-}
 
     volumes:
       - ./data:/data
 
       # 改写宿主机 hosts：必须挂到独立路径，不能映射成容器自身的 /etc/hosts
-      - /etc/hosts:/host/hosts
+      - /etc/hosts:/hosts
 
       # 写入后重启 qB/TR/MP/IYUU 容器（等于把 Docker 控制权交给容器，不需要可注释）
       - /var/run/docker.sock:/var/run/docker.sock

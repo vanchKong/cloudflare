@@ -65,7 +65,7 @@ export async function runPipeline(params, ctx) {
   const flagText = [
     `tracker采集=${flags.syncTrackers ? '开' : '关'}`,
     `测速=${flags.speedTest ? '是' : '否'}`,
-    `托管检测=${flags.checkCf ? (forceCheck ? '全量复查' : '仅新增') : '否'}`,
+    `托管检测=${flags.checkCf ? (forceCheck ? '全量' : '仅新增') : '否'}`,
     '写入 hosts=自动',
   ].join(' · ');
   ctx.log(`🚀 任务启动：${flagText}`);
@@ -82,16 +82,20 @@ export async function runPipeline(params, ctx) {
       const outcome = await syncEnabledTrackers(settings, ctx);
       for (const [key, value] of Object.entries(outcome.stats)) setClientStatus(key, value);
       const merged = mergeTrackers(outcome.trackers);
-      ctx.log(`🔗 tracker 采集完成：${merged.total} 个域名（新增 ${merged.added}，清理 ${merged.removed}）`);
+      if (merged.total) {
+        ctx.log(`🔗 采集完成：${merged.total} 个 tracker 域名（新增 ${merged.added}，清理 ${merged.removed}）`);
+      } else {
+        ctx.log('⚠️ 没有解析到任何 tracker 域名：确认下载器里已有种子，且种子 tracker 已生效', 'warn');
+      }
     }
   }
 
   if (!getState().domains.length) {
-    throw new Error('当前没有任何域名：请在「设置 → 下载器」启用 qBittorrent/Transmission，或手动添加域名');
+    throw new Error('当前没有任何域名：请先执行「立即采集」从 qB/TR 取 tracker，或在「站点域名」手动添加');
   }
 
   let best = getState().best;
-  if (flags.speedTest) {
+  const runTest = async () => {
     const outcome = await runSpeedTest(testOptions, ctx);
     best = outcome.results[0];
     setBestIp(best);
@@ -104,6 +108,13 @@ export async function runPipeline(params, ctx) {
       options: testOptions,
     };
     saveState();
+  };
+
+  if (flags.speedTest) {
+    await runTest();
+  } else if (!best?.ip) {
+    ctx.log('🎯 当前没有可用优选 IP，先自动执行一次测速', 'warn');
+    await runTest();
   }
   if (!best?.ip) throw new Error('当前没有可用优选 IP，请先执行测速获取');
 
@@ -113,7 +124,7 @@ export async function runPipeline(params, ctx) {
     const targets = enabledDomains.filter((entry) => forceCheck || !entry.check?.checkedAt);
     const reused = enabledDomains.length - targets.length;
     ctx.log(
-      `🔎 托管检测：${forceCheck ? '全量复查（忽略已有结果）' : '增量（只测从未检测过的域名）'}，` +
+      `🔎 托管检测：${forceCheck ? '全量（忽略已有结果）' : '增量（只测从未检测过的域名）'}，` +
         `待检测 ${targets.length} 个，跳过已检测 ${reused} 个`,
     );
     if (targets.length) {
@@ -123,6 +134,11 @@ export async function runPipeline(params, ctx) {
         ctx,
       );
       applyCheckResults(results);
+    }
+    if (forceCheck) {
+      const st = getState();
+      st.lastFullAt = new Date().toISOString();
+      saveState();
     }
   } else {
     ctx.log('⏭️ 跳过托管检测，按已有检测结果筛选');

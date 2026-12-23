@@ -1,3 +1,4 @@
+import { isCloudflareIp } from './speedtest.js';
 import { httpsRequest, resolveHost } from './transport.js';
 
 const CF_RE = /cloudflare/i;
@@ -69,8 +70,10 @@ async function resolveAddress(domain, options) {
 
 /**
  * 托管检测：
- * 1) 用公共 DNS 解析真实 IP（绕过本地 /etc/hosts），直连该 IP + 原域名 SNI 读取 server 头；
- * 2) 直连失败时（可选）改走代理——由代理解析域名，同样不受本地 hosts 影响。
+ * 1) 用公共 DNS 解析真实 IP（绕过本地 /etc/hosts）；落在 Cloudflare 官方网段即判定托管在 CF ——
+ *    这类域名（如只跑 UDP 的 tracker）不一定开放 443，靠 server 头反而检测不到；
+ * 2) 不在 CF 网段时，直连该 IP + 原域名 SNI 读取 server 头确认；
+ * 3) 直连失败时（可选）改走代理——由代理解析域名，同样不受本地 hosts 影响。
  */
 export async function checkDomain(domain, options = {}) {
   const timeoutMs = options.timeoutMs ?? 8000;
@@ -78,6 +81,17 @@ export async function checkDomain(domain, options = {}) {
   const proxy = options.proxy ?? null;
   const allowProxyFallback = Boolean(proxy) && options.checkFallback !== false;
   const resolved = await resolveAddress(domain, options);
+
+  if (!resolved.error && isCloudflareIp(resolved.address)) {
+    return {
+      domain,
+      isCf: true,
+      server: 'Cloudflare（DNS 网段）',
+      via: 'dns',
+      address: resolved.address,
+      error: null,
+    };
+  }
 
   if (resolved.error) {
     if (allowProxyFallback) {
@@ -124,7 +138,7 @@ export async function checkDomains(domains, options, ctx) {
       results[index] = result;
       done += 1;
       progress({ stage: 'check', done, total: domains.length, label: 'CF 托管检测' });
-      const via = result.via === 'proxy' ? '（代理）' : '';
+      const via = result.via === 'proxy' ? '（代理）' : result.via === 'dns' ? '（DNS 网段）' : '';
       const ip = result.address ? ` @${result.address}` : '';
       if (result.isCf === true) log(`✅ ${domain}${via}${ip}：Cloudflare（${result.server}）`);
       else if (result.isCf === false) log(`ℹ️ ${domain}${via}${ip}：非 Cloudflare（${result.server || '无 server 头'}）`);

@@ -32,9 +32,6 @@ const DEFAULT_SETTINGS = {
     qbittorrent: { enabled: false, url: 'http://127.0.0.1:8080', username: '', password: '' },
     transmission: { enabled: false, url: 'http://127.0.0.1:9091', username: '', password: '' },
   },
-  tracker: {
-    enabled: true,
-  },
   cfCheck: {
     mode: 'auto',
     timeoutMs: 8000,
@@ -63,7 +60,6 @@ const DEFAULT_SETTINGS = {
     incrementalMinutes: 360,
     fullEnabled: false,
     fullDays: 30,
-    runOnStart: false,
   },
 };
 
@@ -79,6 +75,7 @@ const DEFAULT_STATE = {
   best: null,
   lastRun: null,
   lastApply: null,
+  lastFullAt: null,
   lastReload: null,
   scheduleRuns: {},
   history: [],

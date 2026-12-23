@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · Cloudflare 优选控制台</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌐</text></svg>">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="auth-screen">
+  <form class="card auth-card" id="login-form">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 17.6 8.2 4.4 4.4 0 0 1 18 18h-.5"/></svg>
+      </div>
+      <div class="brand-text">
+        <h1>Cloudflare 优选控制台</h1>
+        <p>请输入访问密码</p>
+      </div>
+    </div>
+    <label class="field">
+      <span>访问密码</span>
+      <input type="password" id="password" autocomplete="current-password" autofocus required>
+    </label>
+    <button class="btn primary" type="submit" id="login-submit">进入控制台</button>
+    <p class="hint" id="login-hint"></p>
+  </form>
+</div>
+<script>
+  const form = document.getElementById('login-form');
+  const input = document.getElementById('password');
+  const button = document.getElementById('login-submit');
+  const hint = document.getElementById('login-hint');
+
+  fetch('/api/auth/status')
+    .then((res) => res.json())
+    .then((data) => {
+      if (!data.enabled || data.authenticated) location.replace('/');
+    })
+    .catch(() => {});
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    button.disabled = true;
+    hint.classList.remove('warn');
+    hint.textContent = '验证中…';
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: input.value }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '登录失败（HTTP ' + res.status + '）');
+      location.replace('/');
+    } catch (error) {
+      hint.textContent = error.message;
+      hint.classList.add('warn');
+      input.select();
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
