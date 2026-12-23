@@ -80,23 +80,47 @@ function probeTarget(domain, options) {
 }
 
 /**
- * 从域名记录里提取可用的探测路径（仅 http/https 的 tracker 地址）。
+ * 从该域名的候选池里随机取一条带路径/参数的 http(s) 完整地址。
+ */
+function pickTrackerUrl(entry) {
+  const urls = [
+    ...new Set(
+      [entry?.trackerUrl, ...(entry?.trackerUrls ?? [])].filter((item) => /^https?:\/\//i.test(String(item ?? ''))),
+    ),
+  ];
+  if (!urls.length) return null;
+  const full = urls.filter((url) => {
+    try {
+      const parsed = new URL(url);
+      return parsed.pathname.length > 1 || parsed.search.length > 1;
+    } catch {
+      return false;
+    }
+  });
+  const pool = full.length ? full : urls;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+/**
+ * 为每个域名准备一条复测地址（仅 http/https 的 tracker 地址）。
  */
 export function buildProbes(entries) {
   const probes = {};
   for (const entry of entries ?? []) {
-    const url = entry?.trackerUrl;
-    if (!entry?.domain || !url || !/^https?:\/\//i.test(url)) continue;
+    if (!entry?.domain) continue;
+    const picked = pickTrackerUrl(entry);
+    if (!picked) continue;
     try {
-      const parsed = new URL(url);
+      const parsed = new URL(picked);
       const https = parsed.protocol === 'https:';
       probes[entry.domain] = {
         // http 的 tracker 也要用 TLS 探测，端口回落到 443
         port: https ? Number(parsed.port) || 443 : 443,
         path: `${parsed.pathname || '/'}${parsed.search}`,
+        url: picked,
       };
     } catch {
-      // 地址异常时用默认的 /
+      // 地址异常时跳过
     }
   }
   return probes;

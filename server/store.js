@@ -168,6 +168,7 @@ function newDomainEntry(domain, extra = {}) {
     manual: null,
     client: null,
     trackerUrl: null,
+    trackerUrls: [],
     lastSeenAt: null,
     check: { isCf: null, server: '', checkedAt: null, error: null, via: null },
     ...extra,
@@ -317,6 +318,20 @@ function betterTrackerUrl(current, next) {
   return trackerUrlScore(next) >= trackerUrlScore(current) ? next : current;
 }
 
+// 每个域名保留一小组 tracker 地址，检测时随机取一条完整地址复测
+function dedupeTrackerUrls(list, limit = 20) {
+  const seen = new Set();
+  const result = [];
+  for (const item of list ?? []) {
+    const text = String(item ?? '').trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    result.push(text);
+    if (result.length >= limit) break;
+  }
+  return result;
+}
+
 /**
  * 合并 qBittorrent / Transmission 解析出的 tracker 域名：
  * 已存在则刷新 lastSeenAt，本轮不再出现的 tracker 来源记录会被移除，
@@ -336,17 +351,24 @@ export function mergeTrackers(list) {
     if (existing) {
       existing.lastSeenAt = now;
       existing.trackerUrl = betterTrackerUrl(existing.trackerUrl, item.url);
+      existing.trackerUrls = dedupeTrackerUrls([
+        ...(existing.trackerUrls ?? []),
+        ...(item.urls ?? []),
+        item.url,
+      ]);
       existing.client = existing.client && !existing.client.includes(item.client ?? '') && item.client
         ? `${existing.client},${item.client}`
         : existing.client ?? item.client ?? null;
       continue;
     }
+    const urls = dedupeTrackerUrls([...(item.urls ?? []), item.url]);
     const entry = newDomainEntry(item.host, {
       kind: 'tracker',
       group: 'Tracker（自动采集）',
       source: 'tracker',
       client: item.client ?? null,
       trackerUrl: item.url ?? null,
+      trackerUrls: urls,
       lastSeenAt: now,
     });
     st.domains.push(entry);

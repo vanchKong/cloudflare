@@ -128,7 +128,7 @@ export async function runPipeline(params, ctx) {
     if (targets.length) {
       const probes = buildProbes(targets);
       const probeCount = Object.keys(probes).length;
-      if (probeCount) ctx.log(`🧷 其中 ${probeCount} 个域名在检测无结论时会额外用带 passkey 的 tracker 地址复测一次`);
+      if (probeCount) ctx.log(`🧷 其中 ${probeCount} 个域名检测无结论时会额外用带 passkey 的 tracker 地址复测一次（每次随机取一条）`);
       const results = await checkDomains(
         targets.map((entry) => entry.domain),
         { ...settings.cfCheck, proxy, checkFallback: Boolean(proxy), probes },

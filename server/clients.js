@@ -271,8 +271,8 @@ async function qbGetJson(session, path) {
 }
 
 /**
- * 从同一域名的多条 tracker 地址里挑一条用于托管检测：
- * 优先 http/https 且带路径/参数的完整地址（通常带 passkey），随机取一条即可。
+ * 同一域名可能有多条 tracker 地址：全部保留成候选池，
+ * 检测时再从中随机取一条带路径/参数的完整地址（通常含 passkey）复测。
  */
 function probeScore(url) {
   const text = String(url ?? '');
@@ -281,19 +281,25 @@ function probeScore(url) {
   return 0;
 }
 
-function pickProbeUrl(urls) {
-  const httpUrls = urls.filter((item) => /^https?:\/\//i.test(String(item ?? '')));
-  if (!httpUrls.length) return null;
-  const full = httpUrls.filter((item) => {
-    try {
-      const parsed = new URL(item);
-      return parsed.pathname.length > 1 || parsed.search.length > 1;
-    } catch {
-      return false;
-    }
-  });
-  const pool = full.length ? full : httpUrls;
-  return pool[Math.floor(Math.random() * pool.length)];
+function dedupeUrls(list, limit = 20) {
+  const seen = new Set();
+  const result = [];
+  for (const item of list ?? []) {
+    const text = String(item ?? '').trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    result.push(text);
+    if (result.length >= limit) break;
+  }
+  return result;
+}
+
+function preferredUrl(urls) {
+  let best = null;
+  for (const url of urls) {
+    if (best === null || probeScore(url) > probeScore(best)) best = url;
+  }
+  return best;
 }
 
 function aggregate(rawTrackers) {
@@ -307,11 +313,10 @@ function aggregate(rawTrackers) {
     if (url) current.urls.push(url);
     hosts.set(host, current);
   }
-  return [...hosts.values()].map((item) => ({
-    host: item.host,
-    url: pickProbeUrl(item.urls) ?? item.urls[0] ?? null,
-    count: item.count,
-  }));
+  return [...hosts.values()].map((item) => {
+    const urls = dedupeUrls(item.urls);
+    return { host: item.host, url: preferredUrl(urls), urls, count: item.count };
+  });
 }
 
 export async function fetchQbittorrentTrackers(config, ctx) {
@@ -555,10 +560,17 @@ export async function syncEnabledTrackers(settings, ctx) {
 
   const byHost = new Map();
   for (const item of merged) {
-    const current = byHost.get(item.host) ?? { host: item.host, url: item.url, count: 0, client: item.client };
+    const current = byHost.get(item.host) ?? {
+      host: item.host,
+      url: item.url,
+      urls: item.urls ?? [],
+      count: 0,
+      client: item.client,
+    };
     current.count += item.count ?? 1;
-    // 多客户端/多地址时优先保留 http(s) 的完整地址
+    // 多客户端/多地址时优先保留 http(s) 的完整地址，其余地址留在候选池里
     if (probeScore(item.url) > probeScore(current.url)) current.url = item.url;
+    current.urls = dedupeUrls([...(current.urls ?? []), ...(item.urls ?? [])]);
     if (item.client && !String(current.client ?? '').includes(item.client)) {
       current.client = current.client ? `${current.client},${item.client}` : item.client;
     }
