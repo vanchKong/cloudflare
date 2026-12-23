@@ -4,6 +4,27 @@ import net from 'node:net';
 
 const UA = 'Mozilla/5.0 (compatible; cfst-opt/1.0)';
 
+function friendlyError(error, target) {
+  const host = target.hostname;
+  const port = target.port || (target.protocol === 'https:' ? '443' : '80');
+  if (error.code === 'ENOTFOUND' || error.code === 'EAI_AGAIN') {
+    return new Error(`无法解析 ${host}：host 网络下请填 127.0.0.1:端口 或宿主 IP，不要填容器名`);
+  }
+  if (error.code === 'ECONNREFUSED') {
+    return new Error(`连接 ${host}:${port} 被拒绝：服务未启动，或该端口没有映射到宿主机`);
+  }
+  if (error.code === 'ETIMEDOUT') {
+    return new Error(`连接 ${host}:${port} 超时：检查服务监听地址与防火墙`);
+  }
+  if (error.code === 'EHOSTUNREACH' || error.code === 'ENETUNREACH') {
+    return new Error(`到 ${host}:${port} 的网络不可达：确认两者在同一网段或同一网络命名空间`);
+  }
+  if (!error.code) {
+    return new Error(`${error.message}（目标 ${target.protocol}//${host}:${port}）`);
+  }
+  return new Error(`${error.message}（目标 ${target.protocol}//${host}:${port}）`);
+}
+
 function request(url, { method = 'GET', headers = {}, body = null, timeoutMs = 12000 } = {}) {
   return new Promise((resolve, reject) => {
     let target;
@@ -34,8 +55,10 @@ function request(url, { method = 'GET', headers = {}, body = null, timeoutMs = 1
         res.on('error', reject);
       },
     );
-    req.on('timeout', () => req.destroy(new Error(`请求 ${target.host} 超时`)));
-    req.on('error', reject);
+    req.on('timeout', () =>
+      req.destroy(Object.assign(new Error(`请求 ${target.host} 超时`), { code: 'ETIMEDOUT' })),
+    );
+    req.on('error', (error) => reject(friendlyError(error, target)));
     if (body) req.write(body);
     req.end();
   });
@@ -45,6 +68,22 @@ function baseUrl(raw) {
   const text = String(raw ?? '').trim();
   if (!text) throw new Error('未填写服务地址');
   return text.replace(/\/+$/, '');
+}
+
+/**
+ * Transmission 的 RPC 路径可能是 /transmission/rpc，也可能被改成 /rpc 等自定义值。
+ * 这里按「用户填写 → 常见值」生成候选，逐个探测，避免让人猜路径。
+ */
+const TR_PATHS = ['/transmission/rpc', '/rpc', '/transmission/', '/'];
+
+export function transmissionCandidates(raw) {
+  const base = baseUrl(raw);
+  const url = new URL(base);
+  const configured = url.pathname.replace(/\/+$/, '');
+  const paths = [];
+  if (configured) paths.push(configured);
+  for (const path of TR_PATHS) if (!paths.includes(path)) paths.push(path);
+  return paths.map((path) => `${url.origin}${path}`);
 }
 
 export function trackerHost(url) {
@@ -69,28 +108,67 @@ function cookieFrom(headers) {
     const pair = String(item).split(';')[0].trim();
     if (pair.startsWith('SID=')) pairs.push(pair);
   }
-  if (!pairs.length) throw new Error('qBittorrent 未返回 SID Cookie，登录失败');
+  // 开启「localhost 免密」时可能不返回 SID，此时按匿名会话继续
   return pairs.join('; ');
 }
 
-async function qbLogin(config) {
+function sessionHeaders(session, extra = {}) {
+  const headers = { Referer: session.origin ?? session.base, ...extra };
+  if (session.cookie) headers.Cookie = session.cookie;
+  if (session.hostHeader) headers.Host = session.hostHeader;
+  return headers;
+}
+
+async function qbLogin(config, hostHeader = null) {
   const base = baseUrl(config.url);
+  const protocol = new URL(base).protocol;
+  const origin = hostHeader ? `${protocol}//${hostHeader}` : base;
   const body = new URLSearchParams({ username: config.username ?? '', password: config.password ?? '' }).toString();
   const res = await request(`${base}/api/v2/auth/login`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: base, Origin: base },
+    headers: sessionHeaders(
+      { origin, hostHeader },
+      { 'Content-Type': 'application/x-www-form-urlencoded', Origin: origin },
+    ),
     body,
   });
-  if (res.status === 403) throw new Error('qBittorrent 拒绝访问（IP 被封禁或未开启 WebUI）');
+  if (res.status === 403) {
+    throw new Error(
+      hostHeader
+        ? 'qBittorrent 仍然返回 403'
+        : 'qBittorrent 返回 403：IP 被封禁，或「启用 Host header 校验」不匹配',
+    );
+  }
   if (res.status !== 200) throw new Error(`qBittorrent 登录失败（HTTP ${res.status}）`);
   if (res.text.trim() !== 'Ok.') throw new Error('qBittorrent 登录失败：用户名或密码错误');
-  return { base, cookie: cookieFrom(res.headers) };
+  return { base, origin, hostHeader, cookie: cookieFrom(res.headers) };
+}
+
+/**
+ * qBittorrent 4.6+ 默认开启「Host header 校验」，用局域网 IP 访问可能被 403。
+ * 这里先用原地址登录，被 403 时自动改用 localhost 作为 Host/Origin 再试一次。
+ */
+export async function createQbSession(config) {
+  try {
+    return await qbLogin(config);
+  } catch (error) {
+    if (!/403/.test(error.message)) throw error;
+    const parsed = new URL(baseUrl(config.url));
+    const hostHeader = `localhost${parsed.port ? `:${parsed.port}` : ''}`;
+    try {
+      return await qbLogin(config, hostHeader);
+    } catch (retryError) {
+      throw new Error(
+        `qBittorrent 连接失败：${error.message}；改用 ${hostHeader} 重试仍失败（${retryError.message}）。` +
+          '请在 qB 设置 → Web UI 中关闭「启用 Host header 校验」，或确认 IP 未被封禁',
+      );
+    }
+  }
 }
 
 async function qbGetJson(session, path) {
-  const res = await request(`${session.base}${path}`, {
-    headers: { Cookie: session.cookie, Referer: session.base },
-  });
+  const res = await request(`${session.base}${path}`, { headers: sessionHeaders(session) });
+  if (res.status === 403) throw new Error('qBittorrent 返回 403：登录态无效或 IP 被限制');
   if (res.status !== 200) throw new Error(`qBittorrent 接口 ${path} 返回 HTTP ${res.status}`);
   try {
     return JSON.parse(res.text);
@@ -113,7 +191,7 @@ function aggregate(rawTrackers) {
 }
 
 export async function fetchQbittorrentTrackers(config, ctx) {
-  const session = await qbLogin(config);
+  const session = await createQbSession(config);
   const torrents = await qbGetJson(session, '/api/v2/torrents/info');
   const count = Array.isArray(torrents) ? torrents.length : 0;
   ctx?.log?.(`📥 qBittorrent：${count} 个种子，开始收集 tracker`);
@@ -124,6 +202,21 @@ export async function fetchQbittorrentTrackers(config, ctx) {
     if (Array.isArray(all) && all.length) trackers = all;
   } catch {
     // 旧版本不支持 hash=all，走下面的回退
+  }
+
+  if (!trackers.length) {
+    try {
+      const main = await qbGetJson(session, '/api/v2/sync/maindata');
+      const list = Object.values(main?.torrents ?? {})
+        .map((item) => item?.tracker)
+        .filter(Boolean);
+      if (list.length) {
+        ctx?.log?.('ℹ️ 使用 sync/maindata 返回的活动 tracker');
+        trackers = list;
+      }
+    } catch {
+      // 忽略，继续走后续回退
+    }
   }
 
   if (!trackers.length && Array.isArray(torrents)) {
@@ -182,6 +275,9 @@ class TransmissionSession {
       return this.rpc(payload, depth + 1);
     }
     if (res.status === 401) throw new Error('Transmission 认证失败：用户名或密码错误');
+    if (res.status === 404) {
+      throw new Error(`Transmission RPC 地址不存在：${this.base}（标准地址为 /transmission/rpc）`);
+    }
     if (res.status !== 200) throw new Error(`Transmission 返回 HTTP ${res.status}`);
     let parsed;
     try {
@@ -194,9 +290,23 @@ class TransmissionSession {
   }
 }
 
+async function pickTransmissionSession(config) {
+  const errors = [];
+  for (const endpoint of transmissionCandidates(config.url)) {
+    const session = new TransmissionSession({ ...config, url: endpoint });
+    try {
+      const stats = await session.rpc({ method: 'session-stats' });
+      return { session, endpoint, stats, errors };
+    } catch (error) {
+      errors.push(`${new URL(endpoint).pathname} → ${error.message}`);
+    }
+  }
+  throw new Error(`Transmission 连接失败（已尝试多个 RPC 路径）：${errors.join('；')}`);
+}
+
 export async function fetchTransmissionTrackers(config, ctx) {
-  const session = new TransmissionSession(config);
-  const stats = await session.rpc({ method: 'session-stats' });
+  const { session, endpoint, stats, errors } = await pickTransmissionSession(config);
+  if (errors.length) ctx?.log?.(`🔌 Transmission 自动使用 RPC 路径：${new URL(endpoint).pathname}`);
   ctx?.log?.(`📥 Transmission：${stats.torrentCount ?? 0} 个种子，开始收集 tracker`);
 
   const args = await session.rpc({
@@ -225,14 +335,10 @@ export async function fetchTransmissionTrackers(config, ctx) {
 }
 
 export async function reconnectQbittorrent(config) {
-  const session = await qbLogin(config);
+  const session = await createQbSession(config);
   const res = await request(`${session.base}/api/v2/torrents/reannounce`, {
     method: 'POST',
-    headers: {
-      Cookie: session.cookie,
-      Referer: session.base,
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
+    headers: sessionHeaders(session, { 'Content-Type': 'application/x-www-form-urlencoded' }),
     body: 'hashes=all',
   });
   if (res.status !== 200) throw new Error(`reannounce 返回 HTTP ${res.status}`);
@@ -240,7 +346,7 @@ export async function reconnectQbittorrent(config) {
 }
 
 export async function reconnectTransmission(config) {
-  const session = new TransmissionSession(config);
+  const { session } = await pickTransmissionSession(config);
   await session.rpc({ method: 'torrent-reannounce' });
   return true;
 }
@@ -249,25 +355,28 @@ export async function reconnectTransmission(config) {
 
 export async function testClient(type, config) {
   if (type === 'qbittorrent') {
-    const session = await qbLogin(config);
-    const versionRes = await request(`${session.base}/api/v2/app/version`, {
-      headers: { Cookie: session.cookie, Referer: session.base },
-    });
+    const session = await createQbSession(config);
+    const versionRes = await request(`${session.base}/api/v2/app/version`, { headers: sessionHeaders(session) });
+    if (versionRes.status === 403) {
+      throw new Error('qBittorrent 可登录但接口返回 403：检查「IP 封禁」与 Host header 校验');
+    }
     const torrents = await qbGetJson(session, '/api/v2/torrents/info');
     return {
       ok: true,
+      endpoint: session.base,
       version: versionRes.text.trim() || '未知',
       torrents: Array.isArray(torrents) ? torrents.length : 0,
     };
   }
   if (type === 'transmission') {
-    const session = new TransmissionSession(config);
-    const [sessionInfo, stats] = await Promise.all([
-      session.rpc({ method: 'session-get', arguments: { fields: ['version', 'rpc-version'] } }),
-      session.rpc({ method: 'session-stats' }),
-    ]);
+    const { session, endpoint, stats } = await pickTransmissionSession(config);
+    const sessionInfo = await session.rpc({
+      method: 'session-get',
+      arguments: { fields: ['version', 'rpc-version'] },
+    });
     return {
       ok: true,
+      endpoint,
       version: sessionInfo.version ?? '未知',
       torrents: stats.torrentCount ?? 0,
     };
