@@ -115,7 +115,7 @@ NODE_IMAGE=node:22-alpine docker compose build
 - **代理**（设置 → 检测代理，只填地址即生效）：作用是提高检测准确率——直连拿不到结果时再走一遍代理。留空则完全跳过这一步。
   - 代理只用于**检测**，不参与测速（测速必须直连才有意义）。
   - 代理路径由代理服务器解析域名并建立隧道，**不读本地 hosts**；因此无论是否 host 网络，代理检测的结果都不会因为 hosts 已写入优选 IP 而被污染。
-- **下载器地址**：host 网络下填 `http://127.0.0.1:<宿主映射端口>`，不要填容器名。TR 会自动探测 `/transmission/rpc`、`/rpc` 等路径；qB 遇到 Host header 校验的 401/403 会自动换 `localhost` 重试。
+- **下载器地址**：host 网络下填 `http://127.0.0.1:<宿主映射端口>`，不要填容器名。TR 会自动探测 `/transmission/rpc`、`/rpc` 等路径；qB 按官方 WebUI API 只做一次标准登录，失败会直接给出原因（密码错 / 被封禁 / 端口填成了 TR），不会反复重试。
 
 ### 写入后重连 / 重启容器
 
@@ -134,6 +134,7 @@ NODE_IMAGE=node:22-alpine docker compose build
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `PORT` | `8080` | Web 端口 |
+| `HOST` | 空 | 留空即双栈监听（IPv4 + IPv6），兼容只解析出 AAAA 的 DDNS 域名；只有需要限定网卡时才填，如 `127.0.0.1` |
 | `DATA_DIR` | `/data` | 配置、状态、产物所在目录 |
 | `HOSTS_FILE` | `/etc/hosts` | 写入目标；挂载宿主 hosts 时设为 `/host/hosts` |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket，用于重启容器 |
@@ -162,7 +163,8 @@ NODE_IMAGE=node:22-alpine docker compose build
 
 ### 常见问题
 
-- **qB 测试报 `realm="Transmission"` / 用户名不能为空？** 前者是 qB 那一栏填了 Transmission 的 RPC 端口（如 9094），改成 qBittorrent WebUI 的端口；后者是 qB WebUI 必填用户名（默认 `admin`，初始密码看容器首次启动日志），空用户名会被 qB 记为登录失败。地址写成 `http://` 但 qB 开了 HTTPS 时会自动换 `https://` 再试一次；开启「localhost 免密」时登录失败也会自动改用免密接口。
+- **qB 测试报 `realm="Transmission"` / 用户名不能为空？** 前者是 qB 那一栏填了 Transmission 的 RPC 端口（如 9094），改成 qBittorrent WebUI 的端口；后者是 qB WebUI 必填用户名（默认 `admin`，初始密码看容器首次启动日志），空用户名会被 qB 记为登录失败。登录只按官方 WebUI API 走一次标准请求（`POST /api/v2/auth/login`，返回 `Ok.` 才算成功，`Fails.` 就是账号密码错），不会重复试错，避免累计失败触发 IP 封禁；Cookie 同时兼容 4.x 的 `SID` 与 5.x 的 `QBT_SID_<端口>`。
+- **手机能用域名访问别的服务，却打不开本控制台？** 本服务默认双栈监听（`[::]`，同时接受 IPv4 / IPv6），已不再只绑 IPv4；仍打不开时按顺序查：① DDNS 域名是否有 AAAA 记录，而路由器只做了 IPv4 端口转发（补 IPv6 防火墙放行）；② 域名在 Cloudflare 是**橙色云代理**时只会代理固定端口（HTTP：80/8080/8880/2052/2082/2086/2095，HTTPS：443/2053/2083/2087/2096/8443），`9101` 不在其中，需改成灰色云（仅 DNS）或换 `PORT`；③ 宿主机防火墙是否放行该端口。
 - **检测结果全是「未知」？** 先确认能直连 443；Clash 等 fake-ip 环境会自动跳过 `198.18.x.x` 保留地址改用系统 DNS，仍失败再配置代理。
 - **每次都要重启容器吗？** 不需要。只有受管区块变化时才动作，且 qB/TR 默认只重新汇报。
 - **Web 暴露在公网安全吗？** 设置 `WEB_PASSWORD` 后所有页面与接口都需要登录（`/login` 除外），仍建议配合防火墙限制来源；留空时是完全没有鉴权的。

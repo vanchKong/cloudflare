@@ -105,108 +105,30 @@ export function trackerHost(url) {
 
 /* ------------------------------ qBittorrent ------------------------------ */
 
+/**
+ * qBittorrent 4.x 的会话 Cookie 是 SID，5.x 改成了 QBT_SID_<端口>；
+ * 两个都认，否则会出现「登录返回 Ok. 却因为没带上 Cookie 被后续接口判成未登录」。
+ */
 function cookieFrom(headers) {
   const raw = headers['set-cookie'];
   const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
   const pairs = [];
   for (const item of list) {
     const pair = String(item).split(';')[0].trim();
-    if (pair.startsWith('SID=')) pairs.push(pair);
+    const name = pair.split('=')[0].trim();
+    // 4.x 是 SID，5.x 是 QBT_SID_<端口>
+    if (/^(?:QBT_)?SID/i.test(name)) pairs.push(pair);
   }
-  // 开启「localhost 免密」时可能不返回 SID，此时按匿名会话继续
   return pairs.join('; ');
 }
 
 function sessionHeaders(session, extra = {}) {
   const headers = { Referer: session.origin ?? session.base, ...extra };
   if (session.cookie) headers.Cookie = session.cookie;
-  if (session.hostHeader) headers.Host = session.hostHeader;
-  if (session.authorization) headers.Authorization = session.authorization;
   return headers;
 }
 
-function basicAuth(config) {
-  if (!config.username) return null;
-  return `Basic ${Buffer.from(`${config.username}:${config.password ?? ''}`).toString('base64')}`;
-}
-
-async function qbLogin(config, variant = {}) {
-  const base = baseUrl(config.url);
-  const parsed = new URL(base);
-  const hostHeader = variant.hostHeader ?? null;
-  const origin = `${parsed.protocol}//${hostHeader ?? parsed.host}`;
-  const headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
-  if (!variant.noReferer) {
-    headers.Referer = origin;
-    headers.Origin = origin;
-  }
-  if (hostHeader) headers.Host = hostHeader;
-  const authorization = variant.basic ? basicAuth(config) : null;
-  if (authorization) headers.Authorization = authorization;
-
-  const body = new URLSearchParams({ username: config.username ?? '', password: config.password ?? '' }).toString();
-  const res = await request(`${base}/api/v2/auth/login`, { method: 'POST', headers, body });
-  const tag = hostHeader ? `Host=${hostHeader}` : 'Host=默认';
-  const www = String(res.headers['www-authenticate'] ?? '');
-  const realm = /realm\s*=\s*"?([^"]+)"?/i.exec(www)?.[1] ?? '';
-
-  if (res.status === 401 || res.status === 403) {
-    if (/banned/i.test(res.text)) {
-      const error = new Error(
-        'qBittorrent 已封禁当前出口 IP（多次登录失败触发）：到 qB 的 WebUI 选项里解除封禁或重启 qB 后再测试',
-      );
-      error.fatal = true;
-      throw error;
-    }
-    const error = new Error(
-      /transmission/i.test(realm)
-        ? `${tag} → HTTP ${res.status}：这个地址返回的是 Transmission 的认证挑战（realm="${realm}"），端口填成了 Transmission 的 RPC 端口，请改成 qBittorrent WebUI 端口`
-        : `${tag} → HTTP ${res.status}${www ? `（WWW-Authenticate: ${www}，说明前置了 Basic 认证）` : ''}`,
-    );
-    // 服务认错了：换 Host/认证组合只会继续撞同一个端口
-    if (/transmission/i.test(realm)) error.fatal = true;
-    throw error;
-  }
-  if (res.status !== 200) throw new Error(`${tag} → 登录失败（HTTP ${res.status}）`);
-  if (res.text.trim() !== 'Ok.') {
-    const error = new Error(
-      config.username
-        ? `${tag} → 用户名或密码错误（qB 已记录一次登录失败；连续失败可能触发 IP 封禁，请核对后再点测试）`
-        : `${tag} → 用户名不能为空：qBittorrent Web UI 需要填写用户名（密码可以为空）`,
-    );
-    // 凭证问题重试无用，而且会累积 qB 的失败次数
-    error.fatal = true;
-    throw error;
-  }
-  return {
-    base,
-    origin,
-    hostHeader,
-    authorization,
-    cookie: cookieFrom(res.headers),
-  };
-}
-
-/**
- * 兼容不同 qB 部署：直接访问、Host header 校验、前置 Basic 认证、CSRF 头敏感等情况，
- * 依次尝试多种 Host/认证组合，返回第一个登录成功的会话。
- * http/https 协议写反时会自动换另一种协议再试一次。
- */
-function candidateBases(raw) {
-  const base = baseUrl(raw);
-  const list = [base];
-  try {
-    const alt = new URL(base);
-    alt.protocol = alt.protocol === 'http:' ? 'https:' : 'http:';
-    const text = alt.toString().replace(/\/$/, '');
-    if (!list.includes(text)) list.push(text);
-  } catch {
-    // 地址无效时交给正常流程报错
-  }
-  return list;
-}
-
-// 开启「localhost 免密」时接口可直接访问，登录反而会失败
+// 开启「localhost 免密」时接口本来就能匿名访问，登录不会下发 Cookie
 async function hasOpenAccess(base) {
   try {
     const res = await request(`${base}/api/v2/app/version`, { timeoutMs: 5000 });
@@ -216,47 +138,55 @@ async function hasOpenAccess(base) {
   }
 }
 
+/**
+ * 严格按官方 WebUI API 登录：
+ *   POST /api/v2/auth/login  （form-urlencoded：username / password）
+ *   200 + 文本 "Ok." 表示成功，会话在 Set-Cookie 里；"Fails." 表示账号或密码错误。
+ * 文档：https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)
+ * 不做 Host/Basic/http-https 之类的多重试：凭证错误重试只会累计失败次数并触发 IP 封禁。
+ */
 export async function createQbSession(config) {
-  const failures = [];
-  let authFailed = false;
+  const base = baseUrl(config.url);
+  const res = await request(`${base}/api/v2/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: base, Origin: base },
+    body: new URLSearchParams({ username: config.username ?? '', password: config.password ?? '' }).toString(),
+  });
 
-  for (const base of candidateBases(config.url)) {
-    const credentials = { ...config, url: base };
-    const port = new URL(base).port;
-    const localHost = `localhost${port ? `:${port}` : ''}`;
-    const loopHost = `127.0.0.1${port ? `:${port}` : ''}`;
-    const variants = [
-      {},
-      { hostHeader: localHost },
-      { hostHeader: loopHost },
-      { hostHeader: localHost, noReferer: true },
-      { basic: true },
-      { hostHeader: localHost, basic: true, noReferer: true },
-    ];
+  const text = res.text.trim();
+  const www = String(res.headers['www-authenticate'] ?? '');
+  const realm = /realm\s*=\s*"?([^"]+)"?/i.exec(www)?.[1] ?? '';
 
-    for (const variant of variants) {
-      try {
-        return await qbLogin(credentials, variant);
-      } catch (error) {
-        // 凭证错误或地址指到了别的服务：先看是不是免密访问，否则直接报错
-        if (error.fatal) {
-          if (await hasOpenAccess(base)) {
-            return { base, origin: base, hostHeader: null, authorization: null, cookie: '' };
-          }
-          throw error;
-        }
-        failures.push(error.message);
-        if (/HTTP 40[13]/.test(error.message)) authFailed = true;
-      }
-    }
+  if (res.status === 403 && /banned/i.test(text)) {
+    throw new Error('qBittorrent 已封禁当前 IP（连续登录失败触发）：在 qB 里解除封禁或重启 qB 后再试');
+  }
+  if (res.status === 401) {
+    throw new Error(
+      /transmission/i.test(realm)
+        ? `qBittorrent 地址填错了：${base} 返回的是 Transmission 的认证挑战（realm="${realm}"），这里要填 qB 的 WebUI 端口`
+        : `qBittorrent 返回 401：该地址前置了 Basic 认证${www ? `（${www}）` : ''}，请绕过反向代理或关掉 Basic 认证`,
+    );
+  }
+  if (res.status === 403) {
+    throw new Error('qBittorrent 返回 403：WebUI 的「Host header 校验」或 CSRF 防护拒绝了请求，请检查地址与反向代理配置');
+  }
+  if (res.status === 404) {
+    throw new Error(`qBittorrent 登录接口不存在（404）：${base} 不是 qB 的 WebUI 地址`);
+  }
+  if (res.status !== 200) throw new Error(`qBittorrent 登录返回 HTTP ${res.status}`);
+  if (text !== 'Ok.') {
+    throw new Error(
+      config.username
+        ? 'qBittorrent 登录失败：用户名或密码错误（每次失败都会累计，可能触发 IP 封禁，请核对后再试）'
+        : 'qBittorrent 登录失败：用户名不能为空（密码可以为空，用户名必填）',
+    );
   }
 
-  const hint = authFailed
-    ? '；连续 401/403 一般是前置反向代理要求 Basic 认证、IP 被封禁，或 WebUI 未开启'
-    : '';
-  const unique = [...new Set(failures)];
-  const shown = unique.slice(0, 4).join('；') + (unique.length > 4 ? `；另有 ${unique.length - 4} 种组合同样失败` : '');
-  throw new Error(`qBittorrent 连接失败（目标 ${candidateBases(config.url).join(' / ')}）：${shown}${hint}`);
+  const cookie = cookieFrom(res.headers);
+  if (!cookie && !(await hasOpenAccess(base))) {
+    throw new Error('qBittorrent 登录成功但没有返回会话 Cookie：请检查 qB 的 WebUI 设置与反向代理是否过滤了 Set-Cookie');
+  }
+  return { base, origin: base, cookie };
 }
 
 async function qbGetJson(session, path) {
