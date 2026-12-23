@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import dns from 'node:dns/promises';
 
 const UA = 'Mozilla/5.0 (compatible; cfst-opt/1.0)';
 
@@ -43,7 +44,13 @@ function request(url, { method = 'GET', headers = {}, body = null, timeoutMs = 1
         path: `${target.pathname}${target.search}`,
         method,
         timeout: timeoutMs,
-        headers: { 'User-Agent': UA, ...headers },
+        // 必须显式给 Content-Length：不加的话 Node 会用 Transfer-Encoding: chunked，
+        // 而 qBittorrent 的解析器只认 Content-Length，会把表单体整个丢掉（表现为 qB 日志里用户名为空）
+        headers: {
+          'User-Agent': UA,
+          ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}),
+          ...headers,
+        },
         rejectUnauthorized: false,
       },
       (res) => {
@@ -122,10 +129,9 @@ function cookieFrom(headers) {
   return pairs.join('; ');
 }
 
+// qB 的 CSRF 校验只在 Origin/Referer 存在时比对，缺失即放行，因此后续接口也一律不带
 function sessionHeaders(session, extra = {}) {
-  const headers = { Referer: session.origin ?? session.base, ...extra };
-  if (session.cookie) headers.Cookie = session.cookie;
-  return headers;
+  return { ...(session.cookie ? { Cookie: session.cookie } : {}), ...extra };
 }
 
 // 开启「localhost 免密」时接口本来就能匿名访问，登录不会下发 Cookie
@@ -146,12 +152,32 @@ async function hasOpenAccess(base) {
  * 不做 Host/Basic/http-https 之类的多重试：凭证错误重试只会累计失败次数并触发 IP 封禁。
  */
 export async function createQbSession(config) {
+  const body = new URLSearchParams({ username: config.username ?? '', password: config.password ?? '' }).toString();
+  // 不主动带 Origin / Referer：qB 的 CSRF 校验只在两者存在时才比对，缺失是放行的，
+  // 而反代改写 Host 时带上反而会被判成跨站（401）。
+  const login = (target) =>
+    request(`${target}/api/v2/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+
   const base = baseUrl(config.url);
-  const res = await request(`${base}/api/v2/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: base, Origin: base },
-    body: new URLSearchParams({ username: config.username ?? '', password: config.password ?? '' }).toString(),
-  });
+  let target = base;
+  let res = await login(target);
+
+  // qB 的 401 只有两种来源：Host header 校验或 CSRF。Host 校验要求 Host 与本机监听地址、
+  // 端口完全一致，所以 localhost / 容器名 / 域名都可能被拒。地址本身是 IP 时不会走到这里；
+  // 是主机名就解析成 IP 再登录一次（qB 本来就只认 IP）。
+  if (res.status === 401 && !net.isIP(new URL(base).hostname)) {
+    const ip = await resolveIPv4(new URL(base).hostname);
+    if (ip) {
+      const viaIp = new URL(base);
+      viaIp.hostname = ip;
+      target = viaIp.toString().replace(/\/$/, '');
+      res = await login(target);
+    }
+  }
 
   const text = res.text.trim();
   const www = String(res.headers['www-authenticate'] ?? '');
@@ -161,17 +187,20 @@ export async function createQbSession(config) {
     throw new Error('qBittorrent 已封禁当前 IP（连续登录失败触发）：在 qB 里解除封禁或重启 qB 后再试');
   }
   if (res.status === 401) {
+    const port = new URL(target).port;
     throw new Error(
       /transmission/i.test(realm)
-        ? `qBittorrent 地址填错了：${base} 返回的是 Transmission 的认证挑战（realm="${realm}"），这里要填 qB 的 WebUI 端口`
-        : `qBittorrent 返回 401：该地址前置了 Basic 认证${www ? `（${www}）` : ''}，请绕过反向代理或关掉 Basic 认证`,
+        ? `qBittorrent 地址填错了：${target} 返回的是 Transmission 的认证挑战（realm="${realm}"），这里要填 qB 的 WebUI 端口`
+        : `qBittorrent 返回 401（qB 的 Host header 校验 / CSRF 防护拦截，不是密码错误）：请确认地址用的是 qB 所在机器的 IP 且端口与 qB WebUI 监听端口一致（同机填 http://127.0.0.1:${port || '端口'}），并检查 qB「Web 界面 → 安全」里是否开了 Host header 校验/域名白名单`,
     );
   }
   if (res.status === 403) {
-    throw new Error('qBittorrent 返回 403：WebUI 的「Host header 校验」或 CSRF 防护拒绝了请求，请检查地址与反向代理配置');
+    throw new Error(
+      `qBittorrent 返回 403：${/forbidden/i.test(text) ? '拿到会话但该接口被拒绝' : '请求被拒绝'}，请检查 qB 的「Host header 校验」与 IP 封禁状态`,
+    );
   }
   if (res.status === 404) {
-    throw new Error(`qBittorrent 登录接口不存在（404）：${base} 不是 qB 的 WebUI 地址`);
+    throw new Error(`qBittorrent 登录接口不存在（404）：${target} 不是 qB 的 WebUI 地址`);
   }
   if (res.status !== 200) throw new Error(`qBittorrent 登录返回 HTTP ${res.status}`);
   if (text !== 'Ok.') {
@@ -183,10 +212,20 @@ export async function createQbSession(config) {
   }
 
   const cookie = cookieFrom(res.headers);
-  if (!cookie && !(await hasOpenAccess(base))) {
+  if (!cookie && !(await hasOpenAccess(target))) {
     throw new Error('qBittorrent 登录成功但没有返回会话 Cookie：请检查 qB 的 WebUI 设置与反向代理是否过滤了 Set-Cookie');
   }
-  return { base, origin: base, cookie };
+  return { base: target, cookie };
+}
+
+// qB 的 Host header 校验要 Host 与本机地址一致，优先用 IPv4 最稳
+async function resolveIPv4(hostname) {
+  try {
+    const result = await dns.lookup(hostname, { family: 4 });
+    return result.address;
+  } catch {
+    return null;
+  }
 }
 
 async function qbGetJson(session, path) {

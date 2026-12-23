@@ -163,7 +163,7 @@ NODE_IMAGE=node:22-alpine docker compose build
 
 ### 常见问题
 
-- **qB 测试报 `realm="Transmission"` / 用户名不能为空？** 前者是 qB 那一栏填了 Transmission 的 RPC 端口（如 9094），改成 qBittorrent WebUI 的端口；后者是 qB WebUI 必填用户名（默认 `admin`，初始密码看容器首次启动日志），空用户名会被 qB 记为登录失败。登录只按官方 WebUI API 走一次标准请求（`POST /api/v2/auth/login`，返回 `Ok.` 才算成功，`Fails.` 就是账号密码错），不会重复试错，避免累计失败触发 IP 封禁；Cookie 同时兼容 4.x 的 `SID` 与 5.x 的 `QBT_SID_<端口>`。
+- **qB 测试报 401 或用户名不能为空？** `401` 不是密码错，而是 qB 的 **Host header 校验 / CSRF 防护**拦下的（qB 不使用 Basic 认证）：它要求 Host 与 qB 自身监听的地址、端口完全一致，所以地址里写域名或 `localhost` 可能被拒——填 qB 所在机器的 IP（同机是 `http://127.0.0.1:9092`）即可，程序在 `localhost`/域名场景会自动解析成 IP 再登录一次；仍报 401 就检查 qB「Web 界面 → 安全」里的 Host header 校验与域名白名单。`用户名不能为空`/`密码错误` 则看账号，用户名必填（默认 `admin`）。登录只按官方 WebUI API 走一次标准请求（`POST /api/v2/auth/login`，返回 `Ok.` 才算成功，`Fails.` 就是账号密码错），Cookie 同时兼容 4.x 的 `SID` 与 5.x 的 `QBT_SID_<端口>`；请求体一律带 `Content-Length`（qB 不认 chunked，否则会读到空表单）。
 - **手机能用域名访问别的服务，却打不开本控制台？** 本服务默认双栈监听（`[::]`，同时接受 IPv4 / IPv6），已不再只绑 IPv4；仍打不开时按顺序查：① DDNS 域名是否有 AAAA 记录，而路由器只做了 IPv4 端口转发（补 IPv6 防火墙放行）；② 域名在 Cloudflare 是**橙色云代理**时只会代理固定端口（HTTP：80/8080/8880/2052/2082/2086/2095，HTTPS：443/2053/2083/2087/2096/8443），`9101` 不在其中，需改成灰色云（仅 DNS）或换 `PORT`；③ 宿主机防火墙是否放行该端口。
 - **检测结果全是「未知」？** 先确认能直连 443；Clash 等 fake-ip 环境会自动跳过 `198.18.x.x` 保留地址改用系统 DNS，仍失败再配置代理。
 - **每次都要重启容器吗？** 不需要。只有受管区块变化时才动作，且 qB/TR 默认只重新汇报。
