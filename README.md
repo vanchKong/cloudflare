@@ -1,8 +1,6 @@
 # cloudflare 优选正确姿势！！！
 
 > 作者：端端/Gotchaaa，转载请标明作者，感谢！
->
-> 感谢 [CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) 提供的思路与早期实现。
 
 ## 一、Docker + Web 控制台
 
