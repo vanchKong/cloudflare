@@ -145,9 +145,10 @@ async function hasOpenAccess(base) {
 }
 
 /**
- * 严格按官方 WebUI API 登录：
- *   POST /api/v2/auth/login  （form-urlencoded：username / password）
- *   200 + 文本 "Ok." 表示成功，会话在 Set-Cookie 里；"Fails." 表示账号或密码错误。
+ * 按官方 WebUI API 登录：POST /api/v2/auth/login（form-urlencoded：username / password）
+ *   5.0：200 + 文本 "Ok." 成功、"Fails." 账号密码错
+ *   5.1+：改成 204 No Content 表示成功（成功时 view 层统一返回 204），凭证错直接 401
+ * 两种都要认，会话始终在 Set-Cookie 里。
  * 文档：https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)
  * 不做 Host/Basic/http-https 之类的多重试：凭证错误重试只会累计失败次数并触发 IP 封禁。
  */
@@ -164,21 +165,19 @@ export async function createQbSession(config) {
 
   const base = baseUrl(config.url);
   let target = base;
-  let res = await login(target);
 
-  // qB 的 401 只有两种来源：Host header 校验或 CSRF。Host 校验要求 Host 与本机监听地址、
-  // 端口完全一致，所以 localhost / 容器名 / 域名都可能被拒。地址本身是 IP 时不会走到这里；
-  // 是主机名就解析成 IP 再登录一次（qB 本来就只认 IP）。
-  if (res.status === 401 && !net.isIP(new URL(base).hostname)) {
+  // qB 的 Host header 校验要求 Host 与本机地址一致，所以 localhost / 局域网主机名会被判 401；
+  // 这类名字解析到内网地址时统一换成 IP 再登录（正好这也只影响 qB 直连，不会打乱反代的域名）
+  if (!net.isIP(new URL(base).hostname)) {
     const ip = await resolveIPv4(new URL(base).hostname);
-    if (ip) {
+    if (ip && isPrivateAddress(ip)) {
       const viaIp = new URL(base);
       viaIp.hostname = ip;
       target = viaIp.toString().replace(/\/$/, '');
-      res = await login(target);
     }
   }
 
+  const res = await login(target);
   const text = res.text.trim();
   const www = String(res.headers['www-authenticate'] ?? '');
   const realm = /realm\s*=\s*"?([^"]+)"?/i.exec(www)?.[1] ?? '';
@@ -187,11 +186,15 @@ export async function createQbSession(config) {
     throw new Error('qBittorrent 已封禁当前 IP（连续登录失败触发）：在 qB 里解除封禁或重启 qB 后再试');
   }
   if (res.status === 401) {
-    const port = new URL(target).port;
+    if (/transmission/i.test(realm)) {
+      throw new Error(
+        `qBittorrent 地址填错了：${target} 返回的是 Transmission 的认证挑战（realm="${realm}"），这里要填 qB 的 WebUI 端口`,
+      );
+    }
     throw new Error(
-      /transmission/i.test(realm)
-        ? `qBittorrent 地址填错了：${target} 返回的是 Transmission 的认证挑战（realm="${realm}"），这里要填 qB 的 WebUI 端口`
-        : `qBittorrent 返回 401（qB 的 Host header 校验 / CSRF 防护拦截，不是密码错误）：请确认地址用的是 qB 所在机器的 IP 且端口与 qB WebUI 监听端口一致（同机填 http://127.0.0.1:${port || '端口'}），并检查 qB「Web 界面 → 安全」里是否开了 Host header 校验/域名白名单`,
+      config.username
+        ? 'qBittorrent 登录失败：用户名或密码错误（qB 5.1+ 用 401 表示凭证不对）；若密码确认无误，再检查地址是否为 qB 机器 IP 且端口与 WebUI 一致、以及 qB「Web 界面 → 安全」里的 Host header 校验/域名白名单'
+        : 'qBittorrent 登录失败：用户名不能为空（密码可以为空，用户名必填）',
     );
   }
   if (res.status === 403) {
@@ -202,8 +205,10 @@ export async function createQbSession(config) {
   if (res.status === 404) {
     throw new Error(`qBittorrent 登录接口不存在（404）：${target} 不是 qB 的 WebUI 地址`);
   }
-  if (res.status !== 200) throw new Error(`qBittorrent 登录返回 HTTP ${res.status}`);
-  if (text !== 'Ok.') {
+  // 204：5.1+ 的成功；200 + "Ok."：5.0 的成功
+  const accepted = res.status === 204 || (res.status === 200 && (text === 'Ok.' || text === ''));
+  if (!accepted) {
+    if (res.status !== 200) throw new Error(`qBittorrent 登录返回 HTTP ${res.status}`);
     throw new Error(
       config.username
         ? 'qBittorrent 登录失败：用户名或密码错误（每次失败都会累计，可能触发 IP 封禁，请核对后再试）'
@@ -228,9 +233,23 @@ async function resolveIPv4(hostname) {
   }
 }
 
+// 只把解析到内网/回环地址的主机名换成 IP，公网域名（通常走反代/隧道）保持原样
+function isPrivateAddress(ip) {
+  if (/^127\./.test(ip)) return true;
+  if (/^10\./.test(ip)) return true;
+  if (/^192\.168\./.test(ip)) return true;
+  const match = /^172\.(\d+)\./.exec(ip);
+  if (match) {
+    const second = Number(match[1]);
+    return second >= 16 && second <= 31;
+  }
+  return false;
+}
+
 async function qbGetJson(session, path) {
   const res = await request(`${session.base}${path}`, { headers: sessionHeaders(session) });
   if (res.status === 403) throw new Error('qBittorrent 返回 403：登录态无效或 IP 被限制');
+  if (res.status === 204) return null; // 5.1+：无返回体时统一 204
   if (res.status !== 200) throw new Error(`qBittorrent 接口 ${path} 返回 HTTP ${res.status}`);
   try {
     return JSON.parse(res.text);
@@ -457,7 +476,8 @@ export async function reconnectQbittorrent(config) {
     headers: sessionHeaders(session, { 'Content-Type': 'application/x-www-form-urlencoded' }),
     body: 'hashes=all',
   });
-  if (res.status !== 200) throw new Error(`reannounce 返回 HTTP ${res.status}`);
+  // 5.1+ 的成功响应是 204（无返回体），5.0 是 200
+  if (res.status !== 200 && res.status !== 204) throw new Error(`reannounce 返回 HTTP ${res.status}`);
   return true;
 }
 
