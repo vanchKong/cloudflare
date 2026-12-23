@@ -2,6 +2,10 @@
 pt_sites.json
 encrypt_pt_sites.sh
 
+# 运行时数据（Docker 卷）
+data/
+node_modules/
+
 # 其他常见忽略文件
 .DS_Store
-*.log 
+*.log

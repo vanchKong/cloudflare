@@ -1,0 +1,36 @@
+services:
+  cfst-opt:
+    build: .
+    image: cfst-opt:latest
+    container_name: cfst-opt
+    restart: unless-stopped
+
+    # host 网络：测速结果即宿主机真实结果；8080 直接占用宿主机端口（ports 映射在 host 模式下无效）
+    network_mode: host
+
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=8080
+      - DATA_DIR=/data
+      # 容器直接维护宿主机 /etc/hosts 的受管区块
+      - HOSTS_FILE=/host/hosts
+      - DOCKER_SOCKET=/var/run/docker.sock
+
+    volumes:
+      - ./data:/data
+
+      # 改写宿主机 hosts：必须挂到独立路径，不能映射成容器自身的 /etc/hosts
+      - /etc/hosts:/host/hosts
+
+      # 写入后重启 qB/TR/MP/IYUU 容器（等于把 Docker 控制权交给容器，不需要可注释）
+      - /var/run/docker.sock:/var/run/docker.sock
+
+    # SELinux 宿主机（CentOS/RHEL/Fedora）写入被拒时启用；或给上面的挂载加 :z
+    # security_opt:
+    #   - label=disable
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,147 +1,143 @@
 # cloudflare 优选正确姿势！！！
 
 > 作者：端端/Gotchaaa，转载请标明作者，感谢！
-> 
-> 感谢脚本真正核心的开源项目：[CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest)
+>
+> 感谢 [CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) 提供的思路与早期实现。
 
-## 再次更新！！
-0.建议先备份好 `/etc/hosts` 中的非优选记录，然后删除MP优选插件、删除 `/etc/hosts` 中所有优选记录
+## 一、Docker + Web 控制台
 
-1.进入需要优选机器的 shell（ssh 连接），下载 cfst.sh 到任意目录，如果命令行下载不了，请尝试另外几个镜像地址，或者到浏览器打开这个链接下载源文件，手动传到你的设备上。
-```
-wget -q --show-progress -O cfst.sh https://raw.githubusercontent.com/vanchKong/cloudflare/refs/heads/main/cfst.sh
-wget -q --show-progress -O cfst.sh https://ghproxy.net/https://raw.githubusercontent.com/vanchKong/cloudflare/refs/heads/main/cfst.sh
-wget -q --show-progress -O cfst.sh https://gh-proxy.com/https://raw.githubusercontent.com/vanchKong/cloudflare/refs/heads/main/cfst.sh
-wget -q --show-progress -O cfst.sh https://ghfast.top/https://raw.githubusercontent.com/vanchKong/cloudflare/refs/heads/main/cfst.sh
-wget -q --show-progress -O cfst.sh https://ghproxy.com/https://raw.githubusercontent.com/vanchKong/cloudflare/refs/heads/main/cfst.sh
-```
+`cfst.sh` 的全部能力已重做成可 Docker 部署、带 Web 界面的工程；`CloudflareST` 二进制由自研测速引擎替代（纯 Node，无需下载外部二进制，也不依赖 `jq` / `curl` / `openssl`）。
 
-2.在这个脚本的目录下执行 `bash cfst.sh` 即可。
+### 功能总览
 
-3.重启相关容器。
+| 模块 | 能力 |
+| --- | --- |
+| 域名来源 | qB / TR 自动采集 tracker（按域名聚合，过滤 `udp://`、纯 IP、`[DHT]`）；手动输入后自动检测 |
+| 托管检测 | 公共 DNS 解析真实 IP（绕过本地 hosts）→ 直连读 `server` 头；配置了代理时，直连失败再走代理一次 |
+| 增量复查 | 检测结果有效期（默认 24h）；每轮只测「新增 + 过期」域名，与上次是否 CF 无关 |
+| 优选测速 | 官方网段加权取样 → TCP 握手延迟 → HTTP TTFB → 真实下载测速，按 MB/s 排序 |
+| hosts 写入 | 只替换受管区块，域名去重排序，附冲突检查；原子写保留 inode |
+| 写入后动作 | 受管区块内容变化时，qB/TR 走 API 重新汇报（不重启），MP/IYUU 重启容器 |
+| 调度与观测 | 定时任务、启动即跑、SSE 实时日志、历史记录、单域名重检 |
+| 域名删除 | 只移除当前记录，不做永久屏蔽；下次采集到会重新加入并重新检测 |
 
-> 新版本的优选已经自动覆盖绝大部分站点，如果你有新的站点，请整理好站点域名和 tracker 域名，已经是否托管在 cf 下的信息，在 QQ 或 微信搜索 `端端` 来向我提交
-
-> 脚本做了什么？
-> 每次运行 `bash cfst.sh` 时，会自动下载远程的加密域名文件，我会尽量保持更新这个域名文件，然后脚本会自动检测这些域名是否托管在 cf 下，以检测结果为准来决定是否添加优选，当无法获取请求头时，以域名文件中预设的结果（这是我事先检查过是否托管的结果，不具备绝对的时效性，仅在你无法获取响应头时会使用）来决定是否添加优选。其他的 `add、del、list` 功能依然照旧
-
-> 另外，提供一个快捷确认域名是否托管在 cf 下的命令：`curl -sI "https://{domain}" --connect-timeout 10 | grep -i 'server:'`
-> 替换 `{domain}` 即可，结果是 `server: cloudflare` 则代表托管在 cf 下
-
-> 有的时候优选不一定能解决你的连接性问题，你可以通过 curl 命令来确定
-> `curl https://{domain}`
-> 如果结果是这样的：`curl: (35) Recv failure: Connection reset by peer`，那就是sni阻断，优选也无法解决这个问题，只能等站点提供新的域名或使用代理
-
-
-------------------
-# 更新分割线！！！！后面的内容也可以看一看，方便你了解脚本到底做了些什么
-
-
-
-#### 帮几位pter做了一下优选，发现很多pter实际上优选姿势很差劲😅 ，特此出这个教程，方便大家在PT路上走的更轻松
-#### 新版教程适用于 amd 或 arm 架构的 linux 系统
-#### 旧版教程中，arm架构的设备可以去直接替换掉下面教程中的 amd 的文件名（amd64 -> arm64），解压的时候注意也替换一下文件名
-#### 如果你使用了MP的优选，请重置并卸载它，确保MP不会覆写你的hosts文件
-#### 我尽量写得详细一些，用到的命令会标出来
-
-## 大更新！真正的自动化
-
-开始前，请先关闭代理，防止优选的时候走代理；重置并卸载MP优选插件、删除hosts中所有跟优选相关的记录（vi /etc/hosts，然后使用方向键移动光标到需要删除的那一行，双击 d 即可删除）
-
-进入需要优选设备的ssh，后面基本就是复制粘贴到终端运行即可。需要使用 **root** 用户运行，如果当前不是root用户，运行 `sudo -i`，输入密码。
-
-下载 cfst.sh 到任意目录，如果命令行下载不了，请尝试另外几个镜像地址，或者到浏览器打开这个链接下载源文件，手动传到你的设备上
+数据流：
 
 ```
-wget -q --show-progress -O cfst.sh https://raw.githubusercontent.com/vanchKong/cloudflare/refs/heads/main/cfst.sh
-wget -q --show-progress -O cfst.sh https://ghproxy.net/https://raw.githubusercontent.com/vanchKong/cloudflare/refs/heads/main/cfst.sh
-wget -q --show-progress -O cfst.sh https://gh-proxy.com/https://raw.githubusercontent.com/vanchKong/cloudflare/refs/heads/main/cfst.sh
-wget -q --show-progress -O cfst.sh https://ghfast.top/https://raw.githubusercontent.com/vanchKong/cloudflare/refs/heads/main/cfst.sh
-wget -q --show-progress -O cfst.sh https://ghproxy.com/https://raw.githubusercontent.com/vanchKong/cloudflare/refs/heads/main/cfst.sh
+qB / TR tracker ─┐
+手动输入域名 ────┼→ 域名去重 → 托管检测（公共 DNS → 直连，失败可选代理）→ 命中 CF
+                 │                                                    ↓
+Cloudflare 网段 → 测速 → 最优 IP ──────────────────────────────→ 写受管区块 → 宿主机 hosts → 按需重连客户端
 ```
 
-直接运行 `bash cfst.sh` 即可，脚本默认有 `UB` 和 `ZM`
+### 部署（docker compose）
 
-后续增加站点，或者任意网站，跑下面的命令，该命令会自动检测网站是否托管在CF下，是的情况下会自动添加记录到hosts
+```yaml
+services:
+  cfst-opt:
+    build: .
+    container_name: cfst-opt
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=8080
+      - DATA_DIR=/data
+      - HOSTS_FILE=/hosts
+      - DOCKER_SOCKET=/var/run/docker.sock
+    volumes:
+      - ./data:/data
+      - /etc/hosts:/hosts
+      - /var/run/docker.sock:/var/run/docker.sock
+```
 
-`bash cfst.sh -add example.com`，同时也支持 `bash cfst.sh -add example1.com example2.com` 或 `bash cfst.sh -add example1.com,example2.com`，删除同理
+```bash
+docker compose up -d --build
+# 打开 http://<机器IP>:8080
+```
 
-另外，还有移除优选域名命令： `bash cfst.sh -del example.com`，展示当前优选列表命令：`bash cfst.sh -list`
+首次使用：
 
-最新版已经不再需要这样操作，直接执行命令或者直接手动修改hosts文件都可以
-~~需要注意的是，使用这个版本的，不要手动修改hosts文件中优选的记录，需要敲命令来增加和删除，如果一定要手动的话，请一并删除 `/opt/CloudflareST/cfst_domains.conf` 文件中相应的记录~~
+1. **设置 → 下载器**：填 qBittorrent / Transmission 地址与账号，点「测试连接」。
+2. **托管判定与写入**：勾上「同时写入本机 hosts」（容器直接维护宿主机 hosts 的受管区块）。
+3. **写入后动作**：按需填 qB / TR / MoviePilot / IYUU 的容器名（留空则不处理）。
+4. 概览 → 勾选 tracker 采集 / 测速 / 检测 / 写入 → 开始执行；之后可开定时任务。
 
-优选完或是增加域名指向后，如果你是docker启动的相关服务，请重启容器。优选这个操作不需要很频繁，偶尔看看红种情况，发现大面积红种了，就去优选一下（不过也可能被运营商直接阻断了）。
+`network_mode: host` 的取舍：测速结果就是宿主机真实网络（推荐），但 `ports:` 不生效、直接占用宿主 `8080`，且仅 Linux 支持；不要把宿主 `/etc/hosts` 映射成容器自己的 `/etc/hosts`，必须挂到 `/host/hosts` 这类独立路径。
 
-需要重新优选的时候，直接运行 `bash cfst.sh` 即可（记得保证自己在正确的目录，即当前目录下有 `bash cfst.sh` 文件）
+### 容器是怎么修改宿主机 hosts 的
 
-PS: 无效响应头代表你本身连接性已经很差，很难连上，所以也就获取不到响应头，这个时候就手动确认这个站点或 tracker 实际是否是托管在 cf 的（这个如何确认教程中有），是的话就手动添加该域名或 tracker 到 hosts 文件，ip 就用现在已经出来的
+容器把宿主 hosts 挂载为 `/host/hosts`，只维护带标记的**受管区块**：
 
---- 
-<details>
-  <summary>以下是旧版教程，依然适用，上面的脚本也是在做差不多同样的事情</summary>
+```
+# >>> cfst-opt:managed ip=104.19.145.162 domains=2 at=...
+104.19.145.162 m-team.cc
+104.19.145.162 ubits.club
+# <<< cfst-opt:managed
+```
 
-- ### 安装 CloudflareST
-> 一般我会把它装在 /opt 目录下，当然，如果你知道自己在做什么，你可以按照自己的习惯来，OK，首先切换到 opt 目录、创建文件夹
-> 
-> `cd /opt`
-> 
-> `mkdir CloudflareST && cd CloudflareST`
->
-> 然后下载CloudflareST压缩包
->
-> `wget -N https://github.com/XIU2/CloudflareSpeedTest/releases/download/v2.2.5/CloudflareST_linux_amd64.tar.gz`
->
-> 如果你是在国内网络环境中下载，那么请使用下面这几个镜像加速之一：
->
-> `wget -N https://ghp.ci/https://github.com/XIU2/CloudflareSpeedTest/releases/download/v2.2.5/CloudflareST_linux_amd64.tar.gz`
->
-> `wget -N https://ghproxy.net/https://github.com/XIU2/CloudflareSpeedTest/releases/download/v2.2.5/CloudflareST_linux_amd64.tar.gz`
->
-> `wget -N https://gh-proxy.com/https://github.com/XIU2/CloudflareSpeedTest/releases/download/v2.2.5/CloudflareST_linux_amd64.tar.gz`
-> 
-> `wget -N https://ghproxy.cc/https://github.com/XIU2/CloudflareSpeedTest/releases/download/v2.2.5/CloudflareST_linux_amd64.tar.gz`
->
-> 如果下载失败的话，尝试删除 -N 参数（如果是为了更新，则记得提前删除旧压缩包 `rm CloudflareST_linux_amd64.tar.gz` ）
->
-> 解压
->
-> `tar -zxf CloudflareST_linux_amd64.tar.gz`
->
-> 赋予目录执行权限
->
-> `cd .. && chmod +x CloudflareST && cd CloudflareST`
+保证与限制：
 
-- ### 如何判断哪些站点可以添加优选IP指向
-> 任意打开一个站点，打开控制台切换至 `网络/network` 选项，保证筛选器选择的是 `全部`，刷新网页，在 `网络/network` 选项翻到第一个请求，找到 `响应标头/Response Header`，在里面找 `server`，如果 `server` 是 `cloudflare`，则代表该域名可以添加到 `hosts` 文件当中（注意，当前地址栏中是二级域名就添加二级域名，是顶级域名就添加顶级域名，不要自作聪明）。
-> 
-> 关于tracker：有些站点的 tracker 挂靠在cf下，有些没有，你可以手动添加一个种子下载，查看具体的 tracker 域名是什么（同样，是二级域名就复制二级域名，是顶级域名就复制顶级域名），将域名复制粘贴到浏览器打开，重复刚刚上面对于站点的步骤即可。
+- 写入时读取现有 `/host/hosts`，**只删除旧受管区块并追加新区块**，你的其它记录一个字都不动；
+- 区块内域名去重后排序，同一 IP + 域名不会重复；
+- 「冲突检查」列出非受管区里已存在的同名域名（hosts 按先出现者生效），程序只提示，不替你删；
+- 每次写入用新内容整体替换旧区块，不会出现重复区块，可反复执行；
+- 容器需要以 root 运行（宿主 hosts 通常是 `root:root 644`）；SELinux 宿主机如报拒绝写入，给挂载加 `:z`；
+- 宿主上用 vim / `sed -i` 保存会替换 inode 导致挂载失效（写入看似“丢失”），需要重启容器；程序自身用覆盖写保留 inode。
 
-- ### 准备 hosts 初始文件，这里你需要会如何在linux中编辑保存文件
-> 你需要编辑的文件是 `/etc/hosts`，一般命令是 `vi /etc/hosts`，进入文件后，按 `i` 进入编辑模式，按 `Esc` 退出编辑模式，退出编辑模式后按 `:wq` 保存退出，按 `:q!` 不保存强制退出
->
-> 如果你之前优选过，但是不知道自己在做什么或者比较模棱两可，建议清空自己的优选（注意！不是清空整个hosts文件），以下基于你已经清空的情况
->
-> 比如一个站点的域名是 abc.com，经过你的检查，它挂靠在cf下，你可以先随便写个ip，类似这样
->
-> `1.1.1.1 abc.com`
->
-> 注意中间是有空格的！
->
-> 为了方便整理，打个比方这个abc站点的tracker域名是 t.abc.com，且同样挂靠在cf下，那么我们可以这样写
->
-> `1.1.1.1 abc.com t.abc.com`
+### 域名与检测规则
 
-- ### 最后，开始优选
-> `bash /opt/CloudflareST/cfst_hosts.sh`
->
-> 第一次运行此脚本，会让你填写一个ip，该ip就填写你之前随便写的一个ip，这里就填写 `1.1.1.1`
->
-> 接下来就会正常进行优选，并替换掉所有和你填写ip匹配的记录
->
-> 后续添加站点：确认好域名是挂靠在cf下之后，将该域名添加到hosts文件，编辑保存即可
->
-> 如果你是docker启动的qb、tr、mp、iyuu，优选后，建议重启这些容器。优选周期其实可以拉的很长，所以重启也不会很频繁
+- **两个来源**：tracker 自动采集、手动输入（添加即自动检测）。
+- **删除**：只移除记录，不影响已写入的 hosts；下次采集到同一域名会重新加入并重新检测。想让它立刻从 hosts 消失，删完再执行一次写入即可。只想暂时不处理，请用列表里的启用开关，而不是删除。
+- **周期复查**：启用中的域名全部参与，不区分上次是否 CF；每轮仅检测从未检测或超过有效期的域名。实际复查节奏 ≈ max(检测有效期, 定时任务间隔)。
+- **代理**（设置 → 检测代理，只填地址即生效）：作用是提高检测准确率——直连拿不到结果时再走一遍代理。留空则完全跳过这一步。
+  - 代理只用于**检测**，不参与测速（测速必须直连才有意义）。
+  - 代理路径由代理服务器解析域名并建立隧道，**不读本地 hosts**；因此无论是否 host 网络，代理检测的结果都不会因为 hosts 已写入优选 IP 而被污染。
 
+### 写入后重连 / 重启容器
 
-</details>
+只有**受管区块**（优选 IP + 我们管理的域名集合）发生变化时才会动作，与你自有的 hosts 记录无关；判断发生在检测与写入全部完成之后。
+
+| 目标 | auto（默认） | 说明 |
+| --- | --- | --- |
+| qBittorrent | `POST /api/v2/torrents/reannounce` | 不重启，仅让 tracker 重新汇报 |
+| Transmission | RPC `torrent-reannounce` | 不重启 |
+| MoviePilot / IYUU | 重启容器 | 无公开的重新解析接口 |
+
+方式可改为 `restart`（一律重启）、`off`（完全不处理）。重启依赖 `docker.sock`；挂载它等于把 Docker 控制权交给容器，介意就关闭此功能。
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PORT` | `8080` | Web 端口 |
+| `DATA_DIR` | `/data` | 配置、状态、产物所在目录 |
+| `HOSTS_FILE` | `/etc/hosts` | 写入目标；挂载宿主 hosts 时设为 `/host/hosts` |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket，用于重启容器 |
+
+### 主要接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/overview` | 概览（最优 IP、统计、客户端状态、任务状态） |
+| POST | `/api/run` | 一键流程（`flags` + `test` + `full`） |
+| POST | `/api/test` | 只测速 |
+| POST | `/api/trackers/sync` | 从 qBittorrent / Transmission 采集 tracker |
+| POST | `/api/clients/test` | 下载器连通性测试 |
+| POST | `/api/domains/check` | 托管检测（给定域名或全部启用域名） |
+| GET/POST/DELETE/PATCH | `/api/domains` | 域名增删改查 |
+| GET | `/api/hosts/preview` | 受管区块、合并预览与冲突列表 |
+| POST | `/api/hosts/apply` | 落地（`file` / `local` / `both`） |
+| POST | `/api/reload` | 手动触发重连/重启 |
+| GET | `/api/docker/containers` | 列出容器（用于填写容器名） |
+| GET/PUT | `/api/settings` | 读取 / 保存设置 |
+| GET | `/api/job/stream` | SSE 任务与日志流 |
+
+### 常见问题
+
+- **检测结果全是「未知」？** 先确认能直连 443；Clash 等 fake-ip 环境会自动跳过 `198.18.x.x` 保留地址改用系统 DNS，仍失败再配置代理。
+- **每次都要重启容器吗？** 不需要。只有受管区块变化时才动作，且 qB/TR 默认只重新汇报。
+- **Web 暴露在公网安全吗？** 没有鉴权，host 网络下直接用宿主端口，请用防火墙限制来源或只在内网访问。
+- **配置和记录在哪？** 全在 `/data`：`settings.json`、`state.json`、`output/`。备份该目录即可迁移。
+
+> 早期基于 `cfst.sh` 的教程已从本文移除，避免与上面的 Docker 方案冲突；如需查阅可从 git 历史恢复，新部署请只按本文操作。

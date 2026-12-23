@@ -1,0 +1,14 @@
+.git
+.gitignore
+.DS_Store
+data
+node_modules
+npm-debug.log*
+*.log
+README.md
+cfst.sh
+encrypt_pt_sites.sh
+pt_sites.json
+pt_sites.enc
+Dockerfile
+docker-compose.yml

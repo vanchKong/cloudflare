@@ -1,0 +1,835 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const app = {
+  overview: null,
+  domains: [],
+  results: [],
+  history: [],
+  job: null,
+  logs: [],
+  formsReady: false,
+  view: 'overview',
+};
+
+/* ------------------------------ 工具函数 ------------------------------ */
+
+const pad = (value) => String(value).padStart(2, '0');
+
+function fmtTime(input) {
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return '--';
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function fmtDateTime(input) {
+  if (!input) return '--';
+  const date = new Date(input);
+  if (Number.isNaN(date.getTime())) return '--';
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+}
+
+async function api(path, { method = 'GET', body } = {}) {
+  const res = await fetch(path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `请求失败（HTTP ${res.status}）`);
+  return data;
+}
+
+let toastTimer = null;
+function toast(message, type = '') {
+  const el = $('#toast');
+  el.textContent = message;
+  el.className = `toast is-visible ${type === 'error' ? 'is-error' : type === 'ok' ? 'is-ok' : ''}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.className = 'toast', 3200);
+}
+
+/* ------------------------------ 视图切换 ------------------------------ */
+
+function switchView(view) {
+  app.view = view;
+  $$('.tab').forEach((tab) => tab.classList.toggle('is-active', tab.dataset.view === view));
+  $$('.view').forEach((section) => section.classList.toggle('is-active', section.dataset.view === view));
+  if (view === 'hosts') loadHosts();
+  if (view === 'settings') loadContainers();
+}
+
+async function loadContainers() {
+  const hint = $('#reload-status');
+  let connected = false;
+  try {
+    const data = await api('/api/docker/containers');
+    const options = (data.containers ?? [])
+      .map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.image)} · ${escapeHtml(item.state)}</option>`)
+      .join('');
+    $('#docker-containers').innerHTML = options;
+    hint.textContent = `已连接 Docker，共 ${data.containers.length} 个容器，输入框可直接下拉选择`;
+    hint.classList.remove('warn');
+    connected = true;
+  } catch (error) {
+    hint.textContent = `未连接 Docker（${error.message}）：qB/TR 仍可用 API 重新汇报，MP/IYUU 需挂载 /var/run/docker.sock 才能重启`;
+    hint.classList.add('warn');
+  }
+  const reload = app.overview?.lastReload;
+  if (reload) {
+    const summary = (reload.actions ?? [])
+      .map((item) => `${item.target}:${item.action}${item.ok ? '' : '(失败)'}`)
+      .join(' ');
+    hint.textContent += ` · 上次 ${fmtDateTime(reload.at)} ${reload.changed ? '内容变化' : '无变化'}${summary ? `：${summary}` : ''}`;
+  }
+  return connected;
+}
+
+$('#tabs').addEventListener('click', (event) => {
+  const tab = event.target.closest('.tab');
+  if (tab) switchView(tab.dataset.view);
+});
+
+/* ------------------------------ 概览渲染 ------------------------------ */
+
+function jobStatusText(job) {
+  if (!job) return { text: '空闲', cls: '' };
+  if (job.status === 'running') return { text: '运行中', cls: 'is-running' };
+  if (job.status === 'done') return { text: '已完成', cls: '' };
+  if (job.status === 'error') return { text: '失败', cls: 'is-error' };
+  if (job.status === 'stopped') return { text: '已停止', cls: '' };
+  return { text: '空闲', cls: '' };
+}
+
+function renderOverview() {
+  const overview = app.overview;
+  if (!overview) return;
+  const { best, stats, selection, lastApply } = overview;
+
+  $('#pill-ip').textContent = overview.bestIp ?? '--';
+  $('#stat-ip').textContent = overview.bestIp ?? '--';
+  $('#stat-ip-foot').textContent = best
+    ? `延迟 ${best.latency ?? '--'}ms · HTTP ${best.ttfb ?? '--'}ms · ${fmtDateTime(best.at)}`
+    : '尚未测速';
+  $('#stat-speed').textContent = best?.speed != null ? Number(best.speed).toFixed(2) : '--';
+  $('#stat-domains').textContent = String(selection.included);
+  $('#stat-domains-foot').textContent = `启用 ${stats.enabled} / 共 ${stats.domains} 条，跳过 ${selection.skipped} 条（${selection.mode}）`;
+  $('#stat-sites').textContent = String(stats.enabled);
+  $('#stat-sites-foot').textContent = `共 ${stats.domains} 条（手动 ${stats.bySource?.manual ?? 0} / tracker ${stats.bySource?.tracker ?? 0}）`;
+  $('#stat-trackers').textContent = String(stats.trackerHosts ?? 0);
+  const trackerSync = overview.trackerSync;
+  const clientStatus = overview.clients ?? {};
+  const clientText = ['qbittorrent', 'transmission']
+    .filter((key) => overview.settings.clients?.[key]?.enabled)
+    .map((key) => `${key === 'qbittorrent' ? 'qB' : 'TR'} ${clientStatus[key]?.torrents ?? 0} 种子`)
+    .join(' · ');
+  $('#stat-trackers-foot').textContent = trackerSync?.at
+    ? `采集于 ${fmtDateTime(trackerSync.at)}${clientText ? ` · ${clientText}` : ''}`
+    : '尚未采集';
+  renderClientStatus();
+
+  $('#run-hint').textContent = lastApply
+    ? `上次写入：${lastApply.ip} → ${lastApply.domainCount} 个域名（${fmtDateTime(lastApply.at)}）`
+    : '尚未写入过 hosts';
+
+  $$('#flag-list input[data-flag]').forEach((input) => {
+    input.checked = Boolean(overview.settings.run[input.dataset.flag]);
+  });
+
+  const tbody = $('#history-table tbody');
+  const history = app.history.length ? app.history : [];
+  tbody.innerHTML = history.length
+    ? history
+        .map(
+          (item) => `<tr>
+            <td>${fmtDateTime(item.at)}</td>
+            <td class="mono">${escapeHtml(item.ip ?? '--')}</td>
+            <td>${item.latency ?? '--'} ms</td>
+            <td>${item.speed != null ? `${item.speed} MB/s` : '--'}</td>
+            <td>${item.domainCount ?? 0}</td>
+            <td>${item.speedTested ? '是' : '否'}</td>
+          </tr>`,
+        )
+        .join('')
+    : '<tr><td colspan="6" style="color:var(--muted)">暂无记录，先执行一次一键流程</td></tr>';
+}
+
+function renderJob() {
+  const job = app.job;
+  const status = jobStatusText(job);
+  const pill = $('#pill-job');
+  pill.className = `pill ${status.cls}`;
+  $('#pill-job-text').textContent = status.text;
+  $('#job-label').textContent = job ? `${job.label} · ${status.text}` : '空闲';
+
+  const progress = job?.progress;
+  const fill = $('#progress-fill');
+  if (progress?.total) {
+    fill.style.width = `${Math.min(100, Math.round((progress.done / progress.total) * 100))}%`;
+    $('#progress-label').textContent = progress.label ?? '处理中';
+    $('#progress-count').textContent = `${progress.done} / ${progress.total}`;
+  } else if (job?.status === 'running') {
+    fill.style.width = '12%';
+    $('#progress-label').textContent = '任务运行中';
+    $('#progress-count').textContent = '';
+  } else {
+    fill.style.width = '0%';
+    $('#progress-label').textContent = job ? `${status.text}${job.error ? `：${job.error}` : ''}` : '等待任务';
+    $('#progress-count').textContent = '';
+  }
+
+  const running = job?.status === 'running';
+  $('#btn-run').disabled = running;
+  $('#btn-test').disabled = running;
+  $('#btn-check-all').disabled = running;
+}
+
+function renderLogs() {
+  const html = app.logs
+    .slice(-300)
+    .map(
+      (line) =>
+        `<span class="log-line ${line.level ?? 'info'}"><span class="log-time">${fmtTime(line.t)}</span>${escapeHtml(line.message)}</span>`,
+    )
+    .join('');
+  for (const selector of ['#log-overview', '#log-test']) {
+    const el = $(selector);
+    if (!el) continue;
+    const stuck = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    el.innerHTML = html;
+    if (stuck) el.scrollTop = el.scrollHeight;
+  }
+}
+
+/* ------------------------------ 测速结果 ------------------------------ */
+
+function renderResults() {
+  const tbody = $('#result-table tbody');
+  tbody.innerHTML = app.results.length
+    ? app.results
+        .map(
+          (item) => `<tr>
+            <td>${item.rank}</td>
+            <td class="mono">${escapeHtml(item.ip)}</td>
+            <td>${item.latency} ms</td>
+            <td>${item.ttfb ?? '--'} ms</td>
+            <td>${item.speed != null ? `${Number(item.speed).toFixed(2)} MB/s` : '--'}</td>
+            <td>${item.bytes ? `${(item.bytes / 1024 / 1024).toFixed(1)} MB` : '--'}</td>
+          </tr>`,
+        )
+        .join('')
+    : '<tr><td colspan="6" style="color:var(--muted)">暂无测速结果</td></tr>';
+
+  const lastTest = app.overview?.lastTest;
+  $('#result-meta').textContent = lastTest
+    ? `${fmtDateTime(lastTest.at)} · 采样 ${lastTest.tested} 个 IP，存活 ${lastTest.alive} 个`
+    : '暂无结果';
+}
+
+/* ------------------------------ 域名列表 ------------------------------ */
+
+function domainStatus(entry) {
+  const mode = app.overview?.settings.cfCheck.mode ?? 'auto';
+  if (!entry.enabled) return { hit: false, text: '已禁用' };
+  if (mode === 'off') return { hit: true, text: '全部写入' };
+  if (mode === 'preset') return entry.presetCf ? { hit: true, text: '预设 CF' } : { hit: false, text: '预设非 CF' };
+  if (entry.check?.isCf === true) return { hit: true, text: '实时 CF' };
+  if (entry.check?.isCf === false) return { hit: false, text: '非 CF' };
+  return entry.presetCf ? { hit: true, text: '预设兜底' } : { hit: false, text: '未知' };
+}
+
+function filteredDomains() {
+  const keyword = $('#domain-search').value.trim().toLowerCase();
+  const filter = $('#domain-filter').value;
+  return app.domains.filter((entry) => {
+    if (keyword && !entry.domain.includes(keyword) && !String(entry.group ?? '').toLowerCase().includes(keyword)) return false;
+    if (filter === 'enabled' && !entry.enabled) return false;
+    if (filter === 'cf' && entry.check?.isCf !== true) return false;
+    if (filter === 'non-cf' && entry.check?.isCf !== false) return false;
+    if (filter === 'unknown' && !(entry.check?.checkedAt && entry.check?.isCf === null)) return false;
+    if (filter === 'manual' && entry.source !== 'manual') return false;
+    if (filter === 'tracker' && entry.source !== 'tracker') return false;
+    if (filter === 'sub' && entry.source !== 'sub') return false;
+    return true;
+  });
+}
+
+function presetBadge(entry) {
+  if (entry.presetCf === true) return '<span class="badge is-cf">CF</span>';
+  if (entry.presetCf === false) return '<span class="badge">非 CF</span>';
+  return '<span class="badge is-unknown">未知</span>';
+}
+
+function checkBadge(entry) {
+  const check = entry.check ?? {};
+  if (!check.checkedAt) return '<span class="badge">未检测</span>';
+  const via = check.via === 'proxy' ? ' <span class="badge is-unknown">代理</span>' : '';
+  if (check.isCf === true) return `<span class="badge is-cf">CF</span>${via} <span class="mono" style="color:var(--muted);font-size:11px">${escapeHtml(check.server)}</span>`;
+  if (check.isCf === false) return `<span class="badge no-cf">非 CF</span>${via} <span class="mono" style="color:var(--muted);font-size:11px">${escapeHtml(check.server || '')}</span>`;
+  return `<span class="badge is-unknown">失败</span>`;
+}
+
+const SOURCE_LABEL = {
+  sub: '订阅',
+  manual: '手动',
+  tracker: 'Tracker',
+};
+
+function renderDomains() {
+  const rows = filteredDomains();
+  const tbody = $('#domain-table tbody');
+  tbody.innerHTML = rows.length
+    ? rows
+        .map((entry) => {
+          const status = domainStatus(entry);
+          return `<tr class="${entry.enabled ? '' : 'is-off'}" data-domain="${escapeHtml(entry.domain)}">
+            <td class="col-check"><input type="checkbox" data-enabled ${entry.enabled ? 'checked' : ''}></td>
+            <td class="mono">${escapeHtml(entry.domain)}</td>
+            <td><span class="badge">${SOURCE_LABEL[entry.source] ?? '手动'}</span>${entry.client ? ` <span class="hint" style="font-size:11px">${escapeHtml(entry.client)}</span>` : ''}</td>
+            <td>${entry.kind === 'tracker' ? 'tracker' : '站点'}</td>
+            <td>${escapeHtml(entry.group ?? '')}</td>
+            <td>${presetBadge(entry)}</td>
+            <td>${checkBadge(entry)}</td>
+            <td>${status.hit ? `<span class="badge is-hit">${status.text}</span>` : `<span class="badge is-skip">${status.text}</span>`}</td>
+            <td>
+              <button class="btn tiny ghost" data-action="check">检测</button>
+              <button class="btn tiny danger" data-action="delete">删除</button>
+            </td>
+          </tr>`;
+        })
+        .join('')
+    : '<tr><td colspan="9" style="color:var(--muted)">没有匹配的域名</td></tr>';
+
+  const stats = app.overview?.stats;
+  const ttl = app.overview?.settings.tracker?.checkTtlHours ?? 24;
+  $('#domain-meta').textContent = stats
+    ? `共 ${stats.domains} 条（手动 ${stats.bySource?.manual ?? 0} / tracker ${stats.bySource?.tracker ?? 0}），启用 ${stats.enabled}，已检测 ${stats.checked} · 检测有效期 ${ttl}h · 当前显示 ${rows.length} 条`
+    : '--';
+
+  const allEnabled = rows.length > 0 && rows.every((entry) => entry.enabled);
+  $('#domain-check-all').checked = allEnabled;
+}
+
+/* ------------------------------ 数据加载 ------------------------------ */
+
+async function loadOverview() {
+  const overview = await api('/api/overview');
+  app.overview = overview;
+  if (overview.job) app.job = overview.job;
+  renderOverview();
+  renderJob();
+  if (!app.formsReady) {
+    fillTestForm(overview.settings.test);
+    fillSettingsForm(overview.settings);
+    app.formsReady = true;
+  }
+}
+
+async function loadDomains() {
+  const data = await api('/api/domains');
+  app.domains = data.domains ?? [];
+  renderDomains();
+}
+
+async function loadResults() {
+  const data = await api('/api/results');
+  app.results = data.results ?? [];
+  app.history = data.history ?? [];
+  renderResults();
+  renderOverview();
+}
+
+async function loadHosts() {
+  const origin = window.location.origin;
+  $('#cmd-curl').textContent = `curl -fsSL ${origin}/api/hosts/fragment | sudo bash /data/output/apply-hosts.sh`;
+  try {
+    const preview = await api('/api/hosts/preview');
+    $('#hosts-fragment').textContent = preview.fragment || '--';
+    $('#hosts-preview').textContent = preview.preview || '--';
+    const conflicts = preview.conflicts ?? [];
+    $('#hosts-conflicts').innerHTML = conflicts.length
+      ? `<span class="badge is-unknown">${conflicts.length} 个冲突</span> ` +
+        conflicts
+          .slice(0, 30)
+          .map((item) => `<span class="mono">${escapeHtml(item.domain)}→${escapeHtml(item.ip)}</span>`)
+          .join(' ')
+      : '没有冲突：非受管区不存在同名域名';
+  } catch (error) {
+    $('#hosts-fragment').textContent = error.message;
+    $('#hosts-preview').textContent = '';
+    $('#hosts-conflicts').textContent = '--';
+  }
+  try {
+    const script = await fetch('/api/apply-script').then((res) => res.text());
+    $('#apply-script').textContent = script;
+  } catch {
+    $('#apply-script').textContent = '--';
+  }
+}
+
+async function refreshAll() {
+  await Promise.all([loadOverview(), loadDomains(), loadResults()]).catch((error) => toast(error.message, 'error'));
+}
+
+/* ------------------------------ 表单填充 ------------------------------ */
+
+function fillTestForm(test) {
+  $('#f-count').value = test.count;
+  $('#f-concurrency').value = test.concurrency;
+  $('#f-latencyLimitMs').value = test.latencyLimitMs;
+  $('#f-downloadCount').value = test.downloadCount;
+  $('#f-downloadBytesMB').value = (test.downloadBytes / 1024 / 1024).toFixed(0);
+  $('#f-speedLimitMBps').value = test.speedLimitMBps;
+  $('#f-ipVersion').value = test.ipVersion;
+  $('#f-sourceMode').value = test.sourceMode;
+  $('#f-url').value = test.url;
+  $('#f-customIps').value = test.customIps ?? '';
+}
+
+function collectTestForm() {
+  return {
+    count: Number($('#f-count').value) || 200,
+    concurrency: Number($('#f-concurrency').value) || 50,
+    latencyLimitMs: Number($('#f-latencyLimitMs').value) || 400,
+    downloadCount: Number($('#f-downloadCount').value) || 5,
+    downloadBytes: Math.max(1, Number($('#f-downloadBytesMB').value) || 10) * 1024 * 1024,
+    speedLimitMBps: Number($('#f-speedLimitMBps').value) || 0,
+    ipVersion: $('#f-ipVersion').value,
+    sourceMode: $('#f-sourceMode').value,
+    customIps: $('#f-customIps').value,
+    url: $('#f-url').value,
+  };
+}
+
+function fillSettingsForm(settings) {
+  const proxy = settings.proxy ?? {};
+  const qb = settings.clients?.qbittorrent ?? {};
+  const tr = settings.clients?.transmission ?? {};
+  const reload = settings.reload ?? {};
+
+  $('#s-proxy-url').value = proxy.url ?? '';
+
+  $('#s-qb-enabled').checked = Boolean(qb.enabled);
+  $('#s-qb-url').value = qb.url ?? '';
+  $('#s-qb-username').value = qb.username ?? '';
+  $('#s-qb-password').value = qb.password ?? '';
+  $('#s-tr-enabled').checked = Boolean(tr.enabled);
+  $('#s-tr-url').value = tr.url ?? '';
+  $('#s-tr-username').value = tr.username ?? '';
+  $('#s-tr-password').value = tr.password ?? '';
+
+  $('#s-checkTtlHours').value = settings.tracker?.checkTtlHours ?? 24;
+  $('#s-tracker-enabled').value = String(settings.tracker?.enabled ?? true);
+
+  $('#s-reload-enabled').value = String(reload.enabled !== false);
+  $('#s-reload-mode').value = reload.mode ?? 'auto';
+  $('#s-c-qbittorrent').value = reload.containers?.qbittorrent ?? '';
+  $('#s-c-transmission').value = reload.containers?.transmission ?? '';
+  $('#s-c-moviepilot').value = reload.containers?.moviepilot ?? '';
+  $('#s-c-iyuu').value = reload.containers?.iyuu ?? '';
+
+  $('#s-mode').value = settings.cfCheck.mode;
+  $('#s-timeoutMs').value = settings.cfCheck.timeoutMs;
+  $('#s-retries').value = settings.cfCheck.retries;
+  $('#s-concurrency').value = settings.cfCheck.concurrency;
+  $('#s-useCustomDns').value = String(settings.cfCheck.useCustomDns !== false);
+  $('#s-dnsServers').value = (settings.cfCheck.dnsServers ?? []).join(', ');
+  $('#s-writeFile').value = String(settings.apply.writeFile);
+  $('#s-local').value = String(settings.apply.local);
+  $('#s-schedule-enabled').value = String(settings.schedule.enabled);
+  $('#s-intervalMinutes').value = settings.schedule.intervalMinutes;
+  $('#s-runOnStart').value = String(settings.schedule.runOnStart);
+  updateNextRun();
+  renderClientStatus();
+}
+
+function collectSettingsForm() {
+  return {
+    proxy: {
+      url: $('#s-proxy-url').value.trim(),
+    },
+    clients: {
+      qbittorrent: {
+        enabled: $('#s-qb-enabled').checked,
+        url: $('#s-qb-url').value.trim(),
+        username: $('#s-qb-username').value,
+        password: $('#s-qb-password').value,
+      },
+      transmission: {
+        enabled: $('#s-tr-enabled').checked,
+        url: $('#s-tr-url').value.trim(),
+        username: $('#s-tr-username').value,
+        password: $('#s-tr-password').value,
+      },
+    },
+    tracker: {
+      enabled: $('#s-tracker-enabled').value === 'true',
+      checkTtlHours: Number($('#s-checkTtlHours').value) || 24,
+    },
+    cfCheck: {
+      mode: $('#s-mode').value,
+      timeoutMs: Number($('#s-timeoutMs').value) || 8000,
+      retries: Number($('#s-retries').value) || 2,
+      concurrency: Number($('#s-concurrency').value) || 8,
+      useCustomDns: $('#s-useCustomDns').value === 'true',
+      dnsServers: $('#s-dnsServers').value.split(/[\s,;]+/).map((item) => item.trim()).filter(Boolean),
+    },
+    reload: {
+      enabled: $('#s-reload-enabled').value === 'true',
+      mode: $('#s-reload-mode').value,
+      containers: {
+        qbittorrent: $('#s-c-qbittorrent').value.trim(),
+        transmission: $('#s-c-transmission').value.trim(),
+        moviepilot: $('#s-c-moviepilot').value.trim(),
+        iyuu: $('#s-c-iyuu').value.trim(),
+      },
+    },
+    apply: {
+      writeFile: $('#s-writeFile').value === 'true',
+      local: $('#s-local').value === 'true',
+    },
+    schedule: {
+      enabled: $('#s-schedule-enabled').value === 'true',
+      intervalMinutes: Number($('#s-intervalMinutes').value) || 360,
+      runOnStart: $('#s-runOnStart').value === 'true',
+    },
+  };
+}
+
+function collectClientForm(type) {
+  if (type === 'qbittorrent') {
+    return {
+      url: $('#s-qb-url').value.trim(),
+      username: $('#s-qb-username').value,
+      password: $('#s-qb-password').value,
+    };
+  }
+  return {
+    url: $('#s-tr-url').value.trim(),
+    username: $('#s-tr-username').value,
+    password: $('#s-tr-password').value,
+  };
+}
+
+function renderClientStatus() {
+  const status = app.overview?.clients ?? {};
+  for (const [key, selector] of [['qbittorrent', '#qb-status'], ['transmission', '#tr-status']]) {
+    const item = status[key];
+    const el = $(selector);
+    if (!el) continue;
+    if (!item?.at) {
+      el.textContent = '未测试';
+      continue;
+    }
+    el.textContent = item.error
+      ? `失败：${item.error}`
+      : `${item.torrents ?? 0} 个种子 · ${fmtDateTime(item.at)}`;
+    el.classList.toggle('warn', Boolean(item.error));
+  }
+}
+
+function updateNextRun() {
+  const next = app.overview?.schedule?.nextRunAt;
+  $('#next-run').textContent = app.overview?.settings.schedule.enabled && next
+    ? `下次执行：${fmtDateTime(next)}`
+    : '定时任务未启用';
+}
+
+/* ------------------------------ 交互事件 ------------------------------ */
+
+$('#btn-run').addEventListener('click', async () => {
+  const flags = {};
+  $$('#flag-list input[data-flag]').forEach((input) => {
+    flags[input.dataset.flag] = input.checked;
+  });
+  const full = $('#flag-full').checked;
+  try {
+    app.logs = [];
+    renderLogs();
+    await api('/api/run', { method: 'POST', body: { flags, full, test: collectTestForm() } });
+    toast('任务已启动', 'ok');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+async function syncTrackers() {
+  try {
+    await api('/api/trackers/sync', { method: 'POST' });
+    toast('tracker 采集任务已启动', 'ok');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+$('#btn-sync-trackers')?.addEventListener('click', syncTrackers);
+$('#btn-sync-trackers-2')?.addEventListener('click', syncTrackers);
+
+$('#btn-full-check')?.addEventListener('click', async () => {
+  try {
+    await api('/api/domains/check', { method: 'POST', body: {} });
+    toast('全量托管检测已启动', 'ok');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+document.addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-test-client]');
+  if (!button) return;
+  const type = button.dataset.testClient;
+  const hint = $(type === 'qbittorrent' ? '#qb-status' : '#tr-status');
+  button.disabled = true;
+  if (hint) hint.textContent = '测试中…';
+  try {
+    const result = await api('/api/clients/test', {
+      method: 'POST',
+      body: { type, config: collectClientForm(type) },
+    });
+    toast(`连接成功：${result.version}（${result.torrents} 个种子）`, 'ok');
+    if (hint) hint.textContent = `${result.version} · ${result.torrents} 个种子`;
+    await loadOverview();
+  } catch (error) {
+    toast(error.message, 'error');
+    if (hint) hint.textContent = `失败：${error.message}`;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+async function stopJob() {
+  try {
+    const result = await api('/api/job/stop', { method: 'POST' });
+    toast(result.stopped ? '已请求停止' : '当前没有运行中的任务');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+$('#btn-stop').addEventListener('click', stopJob);
+$('#btn-stop-2').addEventListener('click', stopJob);
+
+$('#btn-test').addEventListener('click', async () => {
+  try {
+    app.logs = [];
+    renderLogs();
+    await api('/api/test', { method: 'POST', body: { test: collectTestForm() } });
+    toast('测速任务已启动', 'ok');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('#btn-test-save').addEventListener('click', async () => {
+  try {
+    await api('/api/settings', { method: 'PUT', body: { settings: { test: collectTestForm() } } });
+    toast('默认测速参数已保存', 'ok');
+    await loadOverview();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('#btn-add').addEventListener('click', async () => {
+  const input = $('#add-input');
+  try {
+    const result = await api('/api/domains', { method: 'POST', body: { domains: input.value } });
+    input.value = '';
+    toast(`已添加 ${result.added.length} 个域名，开始检测托管状态`, 'ok');
+    await refreshAll();
+    try {
+      await api('/api/domains/check', { method: 'POST', body: { domains: result.added } });
+    } catch (error) {
+      toast(`已添加，但检测未启动：${error.message}`, 'error');
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('#add-input').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') $('#btn-add').click();
+});
+
+$('#domain-search').addEventListener('input', renderDomains);
+$('#domain-filter').addEventListener('change', renderDomains);
+
+$('#domain-table').addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const domain = button.closest('tr')?.dataset.domain;
+  if (!domain) return;
+  try {
+    if (button.dataset.action === 'check') {
+      await api('/api/domains/check', { method: 'POST', body: { domains: [domain] } });
+      toast(`正在检测 ${domain}`);
+    }
+    if (button.dataset.action === 'delete') {
+      await api('/api/domains', { method: 'DELETE', body: { domains: [domain] } });
+      toast(`已删除 ${domain}，下次采集到会重新加入并检测`, 'ok');
+      await refreshAll();
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('#domain-table').addEventListener('change', async (event) => {
+  const input = event.target.closest('input[data-enabled]');
+  if (!input) return;
+  const domain = input.closest('tr')?.dataset.domain;
+  if (!domain) return;
+  try {
+    await api('/api/domains', { method: 'PATCH', body: { domains: [domain], enabled: input.checked } });
+    const entry = app.domains.find((item) => item.domain === domain);
+    if (entry) entry.enabled = input.checked;
+    renderDomains();
+    await loadOverview();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('#domain-check-all').addEventListener('change', async (event) => {
+  const rows = filteredDomains();
+  const targets = rows.map((entry) => entry.domain);
+  if (!targets.length) return;
+  try {
+    await api('/api/domains', { method: 'PATCH', body: { domains: targets, enabled: event.target.checked } });
+    toast(`已${event.target.checked ? '启用' : '禁用'} ${targets.length} 个域名`, 'ok');
+    await refreshAll();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('#btn-check-all').addEventListener('click', async () => {
+  try {
+    await api('/api/domains/check', { method: 'POST', body: {} });
+    toast('托管检测任务已启动', 'ok');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('#btn-apply-file').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/hosts/apply', { method: 'POST', body: { mode: 'file' } });
+    toast(`已写入片段文件（${result.domainCount} 条）`, 'ok');
+    await Promise.all([loadHosts(), loadOverview()]);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('#btn-apply-local').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/hosts/apply', { method: 'POST', body: { mode: 'local' } });
+    toast(`已写入 ${result.targets.join(', ')}`, 'ok');
+    await Promise.all([loadHosts(), loadOverview()]);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('#btn-hosts-refresh').addEventListener('click', loadHosts);
+
+$('#btn-save-settings').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/settings', { method: 'PUT', body: { settings: collectSettingsForm() } });
+    toast('设置已保存', 'ok');
+    await loadOverview();
+    app.formsReady = false;
+    fillSettingsForm(result.settings);
+    app.formsReady = true;
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+document.addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-copy]');
+  if (!button) return;
+  const text = $(`#${button.dataset.copy}`)?.textContent ?? '';
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制到剪贴板', 'ok');
+  } catch {
+    toast('浏览器不允许自动复制，请手动选择复制', 'error');
+  }
+});
+
+/* ------------------------------ SSE 任务流 ------------------------------ */
+
+function applyJob(job, { resetLogs = false } = {}) {
+  if (!job) return;
+  app.job = job;
+  if (Array.isArray(job.logs)) {
+    if (resetLogs) app.logs = job.logs.slice(-600);
+    else if (job.logs.length > app.logs.length) app.logs = job.logs.slice(-600);
+    renderLogs();
+  }
+  renderJob();
+}
+
+function connectEvents() {
+  const source = new EventSource('/api/job/stream');
+
+  source.addEventListener('snapshot', (event) => {
+    const job = JSON.parse(event.data);
+    if (job) {
+      app.logs = Array.isArray(job.logs) ? job.logs.slice(-600) : [];
+      applyJob(job);
+    }
+  });
+
+  source.addEventListener('start', (event) => {
+    const payload = JSON.parse(event.data);
+    app.logs = [];
+    applyJob(payload.job, { resetLogs: true });
+  });
+
+  source.addEventListener('log', (event) => {
+    const entry = JSON.parse(event.data);
+    app.logs.push({ t: entry.t, level: entry.level, message: entry.message });
+    if (app.logs.length > 800) app.logs.splice(0, app.logs.length - 800);
+    renderLogs();
+  });
+
+  source.addEventListener('progress', (event) => {
+    const payload = JSON.parse(event.data);
+    if (app.job) app.job.progress = payload.progress;
+    renderJob();
+  });
+
+  source.addEventListener('end', async (event) => {
+    const payload = JSON.parse(event.data);
+    applyJob(payload.job);
+    const status = payload.job?.status;
+    if (status === 'done') toast('任务完成', 'ok');
+    else if (status === 'error') toast(payload.job.error ?? '任务失败', 'error');
+    await refreshAll();
+    if (app.view === 'hosts') loadHosts();
+  });
+
+  source.onerror = () => {
+    // EventSource 会自动重连，这里只做静默处理
+  };
+}
+
+/* ------------------------------ 启动 ------------------------------ */
+
+async function boot() {
+  try {
+    await Promise.all([loadOverview(), loadDomains(), loadResults()]);
+  } catch (error) {
+    toast(`加载失败：${error.message}`, 'error');
+  }
+  connectEvents();
+}
+
+boot();

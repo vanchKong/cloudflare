@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cloudflare 优选控制台</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌐</text></svg>">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 17.6 8.2 4.4 4.4 0 0 1 18 18h-.5"/></svg>
+      </div>
+      <div class="brand-text">
+        <h1>Cloudflare 优选控制台</h1>
+        <p>自研测速引擎 · 订阅域名 · hosts 自动化</p>
+      </div>
+    </div>
+    <div class="header-status">
+      <div class="pill">
+        <span class="dot"></span>
+        <span class="label">当前优选</span>
+        <strong class="mono" id="pill-ip">--</strong>
+      </div>
+      <div class="pill" id="pill-job">
+        <span class="label">任务</span>
+        <strong id="pill-job-text">空闲</strong>
+      </div>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab is-active" data-view="overview">概览</button>
+    <button class="tab" data-view="test">测速</button>
+    <button class="tab" data-view="domains">站点域名</button>
+    <button class="tab" data-view="hosts">Hosts</button>
+    <button class="tab" data-view="settings">设置</button>
+  </nav>
+
+  <main class="views">
+    <!-- 概览 -->
+    <section class="view is-active" data-view="overview">
+      <div class="stat-grid">
+        <article class="card stat">
+          <span class="stat-label">当前优选 IP</span>
+          <strong class="stat-value mono" id="stat-ip">--</strong>
+          <span class="stat-foot" id="stat-ip-foot">尚未测速</span>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">下载速度</span>
+          <strong class="stat-value" id="stat-speed">--</strong>
+          <span class="stat-foot">MB/s（阶段三实测）</span>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">命中域名</span>
+          <strong class="stat-value" id="stat-domains">--</strong>
+          <span class="stat-foot" id="stat-domains-foot">--</span>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">已启用域名</span>
+          <strong class="stat-value" id="stat-sites">--</strong>
+          <span class="stat-foot" id="stat-sites-foot">--</span>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">Tracker 域名</span>
+          <strong class="stat-value" id="stat-trackers">--</strong>
+          <span class="stat-foot" id="stat-trackers-foot">尚未采集</span>
+        </article>
+      </div>
+
+      <div class="col-2">
+        <article class="card">
+          <header class="card-head">
+            <h2>一键流程</h2>
+            <p>按勾选顺序执行：订阅刷新 → 测速 → 托管检测 → 写入 hosts</p>
+          </header>
+          <div class="flag-list" id="flag-list">
+            <label class="flag">
+              <input type="checkbox" data-flag="syncTrackers">
+              <span><b>采集 tracker</b><em>从 qBittorrent / Transmission 读取</em></span>
+            </label>
+            <label class="flag">
+              <input type="checkbox" data-flag="speedTest">
+              <span><b>重新测速</b><em>TCP 延迟 → HTTP 复筛 → 下载测速</em></span>
+            </label>
+            <label class="flag">
+              <input type="checkbox" data-flag="checkCf">
+              <span><b>检测 Cloudflare 托管</b><em>直连优先，失败走代理</em></span>
+            </label>
+            <label class="flag">
+              <input type="checkbox" data-flag="apply">
+              <span><b>写入 hosts</b><em>生成受管区块并落地</em></span>
+            </label>
+            <label class="flag">
+              <input type="checkbox" id="flag-full">
+              <span><b>忽略检测缓存</b><em>全量重测所有域名</em></span>
+            </label>
+          </div>
+          <div class="actions">
+            <button class="btn primary" id="btn-run">开始执行</button>
+            <button class="btn ghost" id="btn-stop">停止任务</button>
+          </div>
+          <p class="hint" id="run-hint"></p>
+        </article>
+
+        <article class="card">
+          <header class="card-head">
+            <h2>运行状态</h2>
+            <p id="job-label">空闲</p>
+          </header>
+          <div class="progress" id="progress">
+            <div class="progress-bar"><span id="progress-fill"></span></div>
+            <div class="progress-meta">
+              <span id="progress-label">等待任务</span>
+              <span id="progress-count" class="mono"></span>
+            </div>
+          </div>
+          <pre class="console" id="log-overview"></pre>
+        </article>
+      </div>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>历史记录</h2>
+          <p>最近 60 次流程结果</p>
+        </header>
+        <div class="table-wrap">
+          <table class="table" id="history-table">
+            <thead>
+              <tr><th>时间</th><th>优选 IP</th><th>延迟</th><th>下载</th><th>域名数</th><th>测速</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- 测速 -->
+    <section class="view" data-view="test">
+      <article class="card">
+        <header class="card-head">
+          <h2>测速参数</h2>
+          <p>自研引擎替代 CloudflareST：随机网段取样 → TCP 握手延迟 → HTTP TTFB → 真实下载测速</p>
+        </header>
+        <div class="form-grid">
+          <label class="field"><span>候选 IP 数量</span><input type="number" id="f-count" min="10" step="10"></label>
+          <label class="field"><span>并发数</span><input type="number" id="f-concurrency" min="1" max="256"></label>
+          <label class="field"><span>延迟上限 (ms)</span><input type="number" id="f-latencyLimitMs" min="10"></label>
+          <label class="field"><span>下载测速 IP 数</span><input type="number" id="f-downloadCount" min="1" max="20"></label>
+          <label class="field"><span>下载大小 (MB)</span><input type="number" id="f-downloadBytesMB" min="1" step="1"></label>
+          <label class="field"><span>速度下限 (MB/s)</span><input type="number" id="f-speedLimitMBps" min="0" step="0.5"></label>
+          <label class="field"><span>IP 版本</span>
+            <select id="f-ipVersion"><option value="v4">IPv4</option><option value="v6">IPv6</option></select>
+          </label>
+          <label class="field"><span>IP 来源</span>
+            <select id="f-sourceMode"><option value="official">Cloudflare 官方网段</option><option value="custom">自定义列表</option></select>
+          </label>
+          <label class="field field-wide"><span>测速地址</span><input type="text" id="f-url"></label>
+          <label class="field field-wide"><span>自定义 IP / 网段（每行一条，支持 CIDR）</span>
+            <textarea id="f-customIps" rows="3" placeholder="104.16.0.0/13&#10;172.64.1.1"></textarea>
+          </label>
+        </div>
+        <div class="actions">
+          <button class="btn primary" id="btn-test">开始测速</button>
+          <button class="btn ghost" id="btn-test-save">保存为默认参数</button>
+          <button class="btn ghost" id="btn-stop-2">停止任务</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>测速结果</h2>
+          <p id="result-meta">暂无结果</p>
+        </header>
+        <div class="table-wrap">
+          <table class="table" id="result-table">
+            <thead>
+              <tr><th>#</th><th>IP</th><th>TCP 延迟</th><th>HTTP 延迟</th><th>下载速度</th><th>样本</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>实时日志</h2>
+          <p>阶段进度与每个 IP 的测速明细</p>
+        </header>
+        <pre class="console tall" id="log-test"></pre>
+      </article>
+    </section>
+
+    <!-- 站点域名 -->
+    <section class="view" data-view="domains">
+      <article class="card">
+        <header class="card-head">
+          <h2>添加域名</h2>
+          <p>支持逗号、空格、换行分隔，自动去重；添加后默认参与优选</p>
+        </header>
+        <div class="inline-form">
+          <input type="text" id="add-input" placeholder="example.com, t.example.com">
+          <button class="btn primary" id="btn-add">添加并检测</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>域名列表</h2>
+          <p id="domain-meta">--</p>
+        </header>
+        <div class="toolbar">
+          <input type="search" id="domain-search" placeholder="搜索域名 / 站点">
+          <select id="domain-filter">
+            <option value="all">全部</option>
+            <option value="tracker">Tracker 采集</option>
+            <option value="sub">站点订阅</option>
+            <option value="manual">手动添加</option>
+            <option value="enabled">仅启用</option>
+            <option value="cf">CF 托管</option>
+            <option value="non-cf">非 CF</option>
+            <option value="unknown">检测失败</option>
+          </select>
+          <button class="btn ghost" id="btn-check-all">检测托管状态</button>
+          <button class="btn ghost" id="btn-sync-trackers">采集 tracker</button>
+        </div>
+        <div class="table-wrap tall">
+          <table class="table" id="domain-table">
+            <thead>
+              <tr>
+                <th class="col-check"><input type="checkbox" id="domain-check-all"></th>
+                <th>域名</th><th>来源</th><th>类型</th><th>站点</th><th>预设</th><th>检测结果</th><th>写入</th><th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- Hosts -->
+    <section class="view" data-view="hosts">
+      <div class="col-2">
+        <article class="card">
+          <header class="card-head">
+            <h2>受管区块</h2>
+            <p>只替换 <code>cfst-opt:managed</code> 标记之间的内容，宿主机其它记录不受影响</p>
+          </header>
+          <pre class="code" id="hosts-fragment">--</pre>
+          <div class="actions">
+            <button class="btn primary" id="btn-apply-file">写入片段文件</button>
+            <button class="btn ghost" id="btn-apply-local">写入容器 /etc/hosts</button>
+            <button class="btn ghost" id="btn-hosts-refresh">重新生成</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <header class="card-head">
+            <h2>执行命令</h2>
+            <p>把最新区块应用到宿主机（幂等，可放心反复执行）</p>
+          </header>
+          <div class="command">
+            <span>容器落盘文件</span>
+            <code class="mono" id="cmd-file">sudo bash /data/output/apply-hosts.sh &lt; /data/output/hosts</code>
+            <button class="btn tiny" data-copy="cmd-file">复制</button>
+          </div>
+          <div class="command">
+            <span>通过接口拉取</span>
+            <code class="mono" id="cmd-curl">curl -fsSL http://localhost:8080/api/hosts/fragment | sudo bash /data/output/apply-hosts.sh</code>
+            <button class="btn tiny" data-copy="cmd-curl">复制</button>
+          </div>
+          <div class="command">
+            <span>crontab 每小时自动同步</span>
+            <code class="mono" id="cmd-cron">0 * * * * bash /data/output/apply-hosts.sh &lt; /data/output/hosts</code>
+            <button class="btn tiny" data-copy="cmd-cron">复制</button>
+          </div>
+          <header class="card-head sub">
+            <h2>应用脚本</h2>
+            <p>容器启动时自动生成在数据目录，可直接下载或复制</p>
+          </header>
+          <pre class="code small" id="apply-script">--</pre>
+        </article>
+      </div>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>冲突检查</h2>
+          <p>这些域名在非受管区已有记录，hosts 按先出现者生效，建议手动清理旧行</p>
+        </header>
+        <div id="hosts-conflicts" class="hint">--</div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>合并预览</h2>
+          <p>应用后宿主机 hosts 的实际内容预览</p>
+        </header>
+        <pre class="code tall" id="hosts-preview">--</pre>
+      </article>
+    </section>
+
+    <!-- 设置 -->
+    <section class="view" data-view="settings">
+      <div class="col-2">
+        <article class="card">
+          <header class="card-head">
+            <h2>检测代理</h2>
+            <p>直连拿不到结果时，再通过代理检测一次（代理负责解析域名，不受本地 hosts 影响）</p>
+          </header>
+          <label class="field"><span>代理地址（留空则不使用代理）</span>
+            <input type="text" id="s-proxy-url" placeholder="http://127.0.0.1:7890">
+          </label>
+          <p class="hint">支持 <code>http://</code> 与 <code>socks5://</code>（含用户名密码）。host 网络下可直接写 <code>http://127.0.0.1:7890</code>；留空时只做直连检测，不会多跑一轮。</p>
+        </article>
+
+        <article class="card">
+          <header class="card-head">
+            <h2>下载器</h2>
+            <p>自动读取种子里的 tracker 域名，无需手工维护列表</p>
+          </header>
+          <div class="client-block">
+            <div class="client-head">
+              <h3>qBittorrent</h3>
+              <label class="inline-check"><input type="checkbox" id="s-qb-enabled"> 启用</label>
+            </div>
+            <label class="field"><span>地址</span><input type="text" id="s-qb-url" placeholder="http://127.0.0.1:8080"></label>
+            <div class="form-grid compact">
+              <label class="field"><span>用户名</span><input type="text" id="s-qb-username"></label>
+              <label class="field"><span>密码</span><input type="password" id="s-qb-password"></label>
+            </div>
+            <div class="actions">
+              <button class="btn tiny ghost" data-test-client="qbittorrent">测试连接</button>
+              <span class="hint" id="qb-status">未测试</span>
+            </div>
+          </div>
+          <div class="client-block">
+            <div class="client-head">
+              <h3>Transmission</h3>
+              <label class="inline-check"><input type="checkbox" id="s-tr-enabled"> 启用</label>
+            </div>
+            <label class="field"><span>RPC 地址</span><input type="text" id="s-tr-url" placeholder="http://127.0.0.1:9091"></label>
+            <div class="form-grid compact">
+              <label class="field"><span>用户名</span><input type="text" id="s-tr-username"></label>
+              <label class="field"><span>密码</span><input type="password" id="s-tr-password"></label>
+            </div>
+            <div class="actions">
+              <button class="btn tiny ghost" data-test-client="transmission">测试连接</button>
+              <span class="hint" id="tr-status">未测试</span>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="col-2">
+        <article class="card">
+          <header class="card-head">
+            <h2>Tracker 检测</h2>
+            <p>按域名聚合检测：首次全量，之后只测新增或缓存过期的域名</p>
+          </header>
+          <div class="form-grid compact">
+            <label class="field"><span>检测结果有效期（小时）</span>
+              <input type="number" id="s-checkTtlHours" min="1" step="1">
+            </label>
+            <label class="field"><span>采集 tracker</span>
+              <select id="s-tracker-enabled"><option value="true">开启</option><option value="false">关闭</option></select>
+            </label>
+          </div>
+          <div class="actions">
+            <button class="btn ghost" id="btn-sync-trackers-2">立即采集 tracker</button>
+            <button class="btn ghost" id="btn-full-check">全量重测</button>
+          </div>
+          <p class="hint">大种子库场景下只按 tracker 域名去重后检测，与种子数量无关；未变化且未过期的域名直接复用上次结果。</p>
+        </article>
+
+        <article class="card">
+          <header class="card-head">
+            <h2>写入后动作</h2>
+            <p>hosts 内容发生变化时，让客户端重新解析域名</p>
+          </header>
+          <div class="form-grid compact">
+            <label class="field"><span>启用</span>
+              <select id="s-reload-enabled"><option value="true">开启</option><option value="false">关闭</option></select>
+            </label>
+            <label class="field"><span>方式</span>
+              <select id="s-reload-mode">
+                <option value="auto">auto：优先 API 重连，其次重启</option>
+                <option value="restart">restart：一律重启容器</option>
+                <option value="off">off：不做任何处理</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-grid compact">
+            <label class="field"><span>qBittorrent 容器名</span><input type="text" id="s-c-qbittorrent" list="docker-containers" placeholder="留空则不重启"></label>
+            <label class="field"><span>Transmission 容器名</span><input type="text" id="s-c-transmission" list="docker-containers" placeholder="留空则不重启"></label>
+            <label class="field"><span>MoviePilot 容器名</span><input type="text" id="s-c-moviepilot" list="docker-containers" placeholder="留空则不重启"></label>
+            <label class="field"><span>IYUU 容器名</span><input type="text" id="s-c-iyuu" list="docker-containers" placeholder="留空则不重启"></label>
+          </div>
+          <datalist id="docker-containers"></datalist>
+          <p class="hint" id="reload-status">auto 模式：qB / TR 走 API 重新汇报 tracker，无需重启；MP / IYUU 只能重启容器（需挂载 /var/run/docker.sock）。</p>
+        </article>
+      </div>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>托管判定与写入</h2>
+          <p>决定哪些域名进入 hosts</p>
+        </header>
+        <div class="form-grid">
+          <label class="field"><span>判定模式</span>
+            <select id="s-mode">
+              <option value="auto">auto：以实时检测为准，失败回退预设</option>
+              <option value="preset">preset：完全信任订阅预设</option>
+              <option value="off">off：不判断，全部写入</option>
+            </select>
+          </label>
+          <label class="field"><span>检测超时 (ms)</span><input type="number" id="s-timeoutMs" min="1000" step="500"></label>
+          <label class="field"><span>重试次数</span><input type="number" id="s-retries" min="1" max="5"></label>
+          <label class="field"><span>检测并发</span><input type="number" id="s-concurrency" min="1" max="32"></label>
+          <label class="field"><span>公共 DNS 解析</span>
+            <select id="s-useCustomDns">
+              <option value="true">开启（绕过本地 hosts）</option>
+              <option value="false">关闭（用系统解析）</option>
+            </select>
+          </label>
+          <label class="field"><span>检测 DNS 服务器（逗号分隔）</span>
+            <input type="text" id="s-dnsServers" placeholder="223.5.5.5, 119.29.29.29">
+          </label>
+          <label class="field"><span>写产物文件</span>
+            <select id="s-writeFile"><option value="true">开启</option><option value="false">关闭</option></select>
+          </label>
+          <label class="field"><span>同时写入本机 hosts</span>
+            <select id="s-local"><option value="false">关闭</option><option value="true">开启</option></select>
+          </label>
+        </div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>定时任务</h2>
+          <p>按周期自动执行完整流程（首轮全量，之后按有效期增量检测）</p>
+        </header>
+        <div class="form-grid compact">
+          <label class="field"><span>启用定时</span>
+            <select id="s-schedule-enabled"><option value="false">关闭</option><option value="true">开启</option></select>
+          </label>
+          <label class="field"><span>间隔（分钟）</span><input type="number" id="s-intervalMinutes" min="5" step="5"></label>
+          <label class="field"><span>容器启动时执行一次</span>
+            <select id="s-runOnStart"><option value="false">关闭</option><option value="true">开启</option></select>
+          </label>
+        </div>
+        <div class="actions">
+          <button class="btn primary" id="btn-save-settings">保存设置</button>
+          <span class="hint" id="next-run"></span>
+        </div>
+      </article>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
