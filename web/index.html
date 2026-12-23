@@ -76,46 +76,35 @@
         <article class="card">
           <header class="card-head">
             <h2>任务</h2>
-            <p>同一时刻只跑一个任务，结束后自动写入 hosts</p>
+            <p>同一时刻只跑一个任务；首次使用先跑一次全量采集，之后交给增量定时监测</p>
           </header>
           <div class="task-list">
-            <div class="task" data-task="collect">
+            <div class="task" data-task="full">
               <div class="task-main">
-                <div class="task-title">立即采集<span class="badge" data-task-state>空闲</span></div>
-                <p class="task-desc">只从 qB / TR 读取 tracker 域名，不做检测也不写 hosts；首次成功后自动开启增量定时</p>
+                <div class="task-title">全量采集<span class="badge" data-task-state>空闲</span></div>
+                <p class="task-desc">采集 tracker → 重新检测全部域名 → 写入 hosts（没有可用 IP 时先测速）；首次使用或域名大批量变更时执行，耗时较长，成功后自动开启增量定时监测。<span id="full-last">尚未运行过</span></p>
               </div>
               <div class="btn-group">
-                <button class="btn ghost" data-start="collect">执行</button>
-                <button class="btn ghost" data-stop="collect" disabled>停止</button>
+                <button class="btn primary" data-start="full">执行</button>
+                <button class="btn ghost" data-stop="full" disabled>停止</button>
               </div>
             </div>
 
             <div class="task" data-task="incremental">
               <div class="task-main">
                 <div class="task-title">增量扫描<span class="badge" data-task-state>空闲</span></div>
-                <p class="task-desc">采集新 tracker，只检测从未检测过的域名，结束后写 hosts</p>
+                <p class="task-desc">采集新 tracker → 只检测新增域名 → 写入 hosts；开启定时监测后按间隔自动执行。<span id="inc-schedule">未开启定时监测</span></p>
               </div>
               <div class="btn-group">
-                <button class="btn primary" data-start="incremental">执行</button>
+                <button class="btn ghost" data-start="incremental">执行</button>
                 <button class="btn ghost" data-stop="incremental" disabled>停止</button>
-              </div>
-            </div>
-
-            <div class="task" data-task="full">
-              <div class="task-main">
-                <div class="task-title">全量采集<span class="badge" data-task-state>空闲</span></div>
-                <p class="task-desc">重新检测列表内全部域名，耗时较长；<span id="full-last">尚未运行过</span></p>
-              </div>
-              <div class="btn-group">
-                <button class="btn ghost" data-start="full">执行</button>
-                <button class="btn ghost" data-stop="full" disabled>停止</button>
               </div>
             </div>
 
             <div class="task" data-task="check">
               <div class="task-main">
                 <div class="task-title">检测托管状态<span class="badge" data-task-state>空闲</span></div>
-                <p class="task-desc">重新检测全部启用域名是否托管在 CF，不写 hosts、不采集 tracker</p>
+                <p class="task-desc">只重新检测域名是否托管在 CF，不采集 tracker、不测速、不写 hosts</p>
               </div>
               <div class="btn-group">
                 <button class="btn ghost" data-start="check">执行</button>
@@ -283,7 +272,7 @@
         <div class="actions">
           <button class="btn ghost" id="btn-hosts-refresh">刷新</button>
         </div>
-        <p class="hint">任务执行完成后会自动写入宿主机 hosts，这里只用于查看结果。</p>
+        <p class="hint">任务执行完成后会自动写入宿主机 hosts，这里只用于查看结果。若在宿主机用 <code>vim</code> / <code>sed -i</code> 保存过 hosts（inode 被替换），容器内的挂载会失效，需 <code>docker restart</code> 后才会看到最新内容。</p>
       </article>
 
       <article class="card">
@@ -411,7 +400,7 @@
       <article class="card">
         <header class="card-head">
           <h2>定时任务</h2>
-          <p>立即采集执行过一次后，增量扫描会自动开启；全量采集建议低频运行</p>
+          <p>全量采集成功一次后会自动开启增量定时监测；全量采集建议低频运行</p>
         </header>
         <div class="task-list">
           <div class="task">

@@ -848,6 +848,17 @@ body {
   background: rgba(67, 207, 140, 0.1);
 }
 
+.badge.is-monitoring {
+  color: var(--green);
+  border-color: rgba(67, 207, 140, 0.35);
+  background: rgba(67, 207, 140, 0.1);
+}
+
+.btn.monitoring {
+  color: var(--green);
+  border-color: rgba(67, 207, 140, 0.45);
+}
+
 .badge.is-error {
   color: var(--red);
   border-color: rgba(255, 107, 107, 0.4);

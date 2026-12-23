@@ -247,7 +247,14 @@ export async function handleApi(req, res, url) {
     const job = startJob(
       'pipeline',
       label,
-      (ctx) => runPipeline({ flags: body.flags, test: body.test, mode }, ctx),
+      async (ctx) => {
+        const result = await runPipeline({ flags: body.flags, test: body.test, mode }, ctx);
+        // 全量/增量跑通后自动转入定时监测，后续新增域名持续跟进（单纯测速不触发）
+        const autoMonitor = (task === 'full' || task === 'incremental') && result.domainCount > 0;
+        const schedule = autoMonitor ? enableIncrementalSchedule() : null;
+        if (schedule) ctx.log('⏱️ 已自动开启增量定时监测，后续新增域名会自动跟进');
+        return { ...result, schedule };
+      },
       { task },
     );
     return sendJson(res, 202, { job });

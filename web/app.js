@@ -158,6 +158,15 @@ function renderOverview() {
       : '尚未运行过';
   }
 
+  const incSchedule = $('#inc-schedule');
+  if (incSchedule) {
+    const sched = overview.settings?.schedule ?? {};
+    const nextAt = overview.schedule?.nextRunAt?.incremental;
+    incSchedule.textContent = sched.incrementalEnabled
+      ? `定时监测已开启：每 ${sched.incrementalMinutes ?? 360} 分钟${nextAt ? `，下次 ${fmtDateTime(nextAt)}` : ''}`
+      : '未开启定时监测';
+  }
+
   const next = overview.schedule?.nextRunAt ?? {};
   $('#next-run').textContent =
     [
@@ -185,7 +194,7 @@ function renderOverview() {
     : '<tr><td colspan="6" style="color:var(--muted)">暂无记录，先执行一次一键流程</td></tr>';
 }
 
-const TASK_KEYS = ['collect', 'incremental', 'full', 'check', 'speed'];
+const TASK_KEYS = ['full', 'incremental', 'check', 'speed'];
 
 /**
  * 任务行状态：运行中的任务显示进度，其它任务显示上一次结果；
@@ -194,6 +203,7 @@ const TASK_KEYS = ['collect', 'incremental', 'full', 'check', 'speed'];
 function renderTasks() {
   const job = app.job;
   const running = job?.status === 'running';
+  const monitoring = Boolean(app.overview?.settings?.schedule?.incrementalEnabled);
   for (const key of TASK_KEYS) {
     const row = $(`.task[data-task="${key}"]`);
     if (!row) continue;
@@ -214,11 +224,20 @@ function renderTasks() {
       const status = jobStatusText(job);
       text = status.text;
       cls = status.cls;
+    } else if (key === 'incremental' && monitoring) {
+      text = '监测中';
+      cls = 'is-monitoring';
     }
     badge.textContent = text;
     badge.className = `badge ${cls}`.trim();
     start.disabled = running;
     stop.disabled = !isRunning;
+    if (key === 'incremental') {
+      // 定时监测开启后按钮直接体现持续状态，仍可点击立即执行一次
+      start.textContent = monitoring ? '监测中' : '执行';
+      start.title = monitoring ? '增量定时监测已开启，点击可立即执行一次' : '';
+      start.classList.toggle('monitoring', monitoring);
+    }
   }
 }
 
@@ -613,10 +632,6 @@ const FULL_FLAGS = { syncTrackers: true, checkCf: true, speedTest: false, apply:
 const SPEED_FLAGS = { syncTrackers: false, checkCf: false, speedTest: true, apply: true };
 
 const TASKS = {
-  collect: {
-    label: '立即采集',
-    run: () => api('/api/trackers/sync', { method: 'POST' }),
-  },
   incremental: {
     label: '增量扫描',
     run: () =>
