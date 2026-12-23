@@ -132,11 +132,11 @@ async function qbLogin(config, hostHeader = null) {
     ),
     body,
   });
-  if (res.status === 403) {
+  if (res.status === 401 || res.status === 403) {
     throw new Error(
       hostHeader
-        ? 'qBittorrent 仍然返回 403'
-        : 'qBittorrent 返回 403：IP 被封禁，或「启用 Host header 校验」不匹配',
+        ? `qBittorrent 仍然返回 ${res.status}`
+        : `qBittorrent 返回 ${res.status}：IP 被封禁、Host header 校验不匹配，或前面有反向代理要求认证`,
     );
   }
   if (res.status !== 200) throw new Error(`qBittorrent 登录失败（HTTP ${res.status}）`);
@@ -152,7 +152,7 @@ export async function createQbSession(config) {
   try {
     return await qbLogin(config);
   } catch (error) {
-    if (!/403/.test(error.message)) throw error;
+    if (!/40[13]/.test(error.message)) throw error;
     const parsed = new URL(baseUrl(config.url));
     const hostHeader = `localhost${parsed.port ? `:${parsed.port}` : ''}`;
     try {
@@ -160,7 +160,7 @@ export async function createQbSession(config) {
     } catch (retryError) {
       throw new Error(
         `qBittorrent 连接失败：${error.message}；改用 ${hostHeader} 重试仍失败（${retryError.message}）。` +
-          '请在 qB 设置 → Web UI 中关闭「启用 Host header 校验」，或确认 IP 未被封禁',
+          '可在 qB 设置 → Web UI 关闭「启用 Host header 校验」、检查 IP 封禁，并确认地址直连 qB 而不是带 Basic 认证的反向代理',
       );
     }
   }

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 
-import { checkDomains, isCheckExpired } from './cfcheck.js';
+import { checkDomains } from './cfcheck.js';
 import { syncEnabledTrackers } from './clients.js';
 import { HOSTS_FILE, applyToHostsFile, dedupeDomains, findConflicts, writeOutputs } from './hosts.js';
 import { reloadAfterApply } from './reload.js';
@@ -70,14 +70,15 @@ export async function runPipeline(params, ctx) {
   const settings = getSettings();
   const flags = { ...settings.run, ...(params?.flags ?? {}) };
   const testOptions = { ...settings.test, ...(params?.test ?? {}) };
-  const forceCheck = Boolean(params?.forceCheck);
+  const mode = params?.mode ?? (params?.forceCheck ? 'full' : 'incremental');
+  const forceCheck = mode === 'full';
   const proxy = resolveProxy(settings);
 
   const flagText = [
     `tracker采集=${flags.syncTrackers ? '开' : '关'}`,
     `测速=${flags.speedTest ? '是' : '否'}`,
-    `托管检测=${flags.checkCf ? (forceCheck ? '全量' : '增量') : '否'}`,
-    `写入 hosts=${flags.apply ? '是' : '否'}`,
+    `托管检测=${flags.checkCf ? (forceCheck ? '全量复查' : '仅新增') : '否'}`,
+    '写入 hosts=自动',
   ].join(' · ');
   ctx.log(`🚀 任务启动：${flagText}`);
   if (proxy) ctx.log(`🧦 检测代理：${proxy.display}（直连失败时回退）`);
@@ -98,7 +99,7 @@ export async function runPipeline(params, ctx) {
   }
 
   if (!getState().domains.length) {
-    throw new Error('当前没有任何域名：请启用 qBittorrent/Transmission、配置站点订阅或手动添加域名');
+    throw new Error('当前没有任何域名：请在「设置 → 下载器」启用 qBittorrent/Transmission，或手动添加域名');
   }
 
   let best = getState().best;
@@ -121,14 +122,11 @@ export async function runPipeline(params, ctx) {
   if (flags.checkCf) {
     const state = getState();
     const enabledDomains = state.domains.filter((entry) => entry.enabled);
-    const ttlHours = settings.tracker.checkTtlHours;
-    const targets = enabledDomains.filter(
-      (entry) => forceCheck || isCheckExpired(entry.check, ttlHours),
-    );
+    const targets = enabledDomains.filter((entry) => forceCheck || !entry.check?.checkedAt);
     const reused = enabledDomains.length - targets.length;
     ctx.log(
-      `🔎 托管检测：${forceCheck ? '全量' : `增量（结果有效期 ${ttlHours}h）`}，` +
-        `待检测 ${targets.length} 个，复用缓存 ${reused} 个`,
+      `🔎 托管检测：${forceCheck ? '全量复查（忽略已有结果）' : '增量（只测从未检测过的域名）'}，` +
+        `待检测 ${targets.length} 个，跳过已检测 ${reused} 个`,
     );
     if (targets.length) {
       const results = await checkDomains(
@@ -166,18 +164,14 @@ export async function runPipeline(params, ctx) {
       const conflicts = findConflicts(domainList);
       const targets = ['文件片段'];
       let localApplied = false;
-      if (settings.apply.writeFile) {
-        ctx.log(`💾 已写入片段文件：${outputs.hostsFile} / ${outputs.listFile}`);
-      }
-      if (settings.apply.local) {
-        try {
-          applyToHostsFile(outputs.fragment);
-          targets.push(`本机 ${HOSTS_FILE}`);
-          localApplied = true;
-          ctx.log(`💾 已写入本机 hosts：${HOSTS_FILE}`);
-        } catch (error) {
-          ctx.log(`⚠️ 写入本机 hosts 失败（${error.message}），片段文件仍可用`, 'warn');
-        }
+      ctx.log(`💾 已写入片段文件：${outputs.hostsFile} / ${outputs.listFile}`);
+      try {
+        applyToHostsFile(outputs.fragment);
+        targets.push(`本机 ${HOSTS_FILE}`);
+        localApplied = true;
+        ctx.log(`💾 已写入 hosts：${HOSTS_FILE}`);
+      } catch (error) {
+        ctx.log(`⚠️ 写入 hosts 失败（${error.message}），片段文件仍可查看`, 'warn');
       }
       if (conflicts.length) {
         ctx.log(

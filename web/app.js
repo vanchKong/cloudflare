@@ -55,10 +55,18 @@ function toast(message, type = '') {
 
 /* ------------------------------ 视图切换 ------------------------------ */
 
-function switchView(view) {
+const VIEWS = ['overview', 'test', 'domains', 'hosts', 'settings'];
+
+function viewFromHash() {
+  const raw = location.hash.replace(/^#\/?/, '').trim();
+  return VIEWS.includes(raw) ? raw : 'overview';
+}
+
+function switchView(view, { syncHash = true } = {}) {
   app.view = view;
   $$('.tab').forEach((tab) => tab.classList.toggle('is-active', tab.dataset.view === view));
   $$('.view').forEach((section) => section.classList.toggle('is-active', section.dataset.view === view));
+  if (syncHash && location.hash !== `#/${view}`) history.replaceState(null, '', `#/${view}`);
   if (view === 'hosts') loadHosts();
   if (view === 'settings') loadContainers();
 }
@@ -93,6 +101,8 @@ $('#tabs').addEventListener('click', (event) => {
   const tab = event.target.closest('.tab');
   if (tab) switchView(tab.dataset.view);
 });
+
+window.addEventListener('hashchange', () => switchView(viewFromHash(), { syncHash: false }));
 
 /* ------------------------------ 概览渲染 ------------------------------ */
 
@@ -136,9 +146,14 @@ function renderOverview() {
     ? `上次写入：${lastApply.ip} → ${lastApply.domainCount} 个域名（${fmtDateTime(lastApply.at)}）`
     : '尚未写入过 hosts';
 
-  $$('#flag-list input[data-flag]').forEach((input) => {
-    input.checked = Boolean(overview.settings.run[input.dataset.flag]);
-  });
+  const next = overview.schedule?.nextRunAt ?? {};
+  $('#next-run').textContent =
+    [
+      next.incremental ? `增量：${fmtDateTime(next.incremental)}` : null,
+      next.full ? `全量：${fmtDateTime(next.full)}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ') || '未开启定时任务';
 
   const tbody = $('#history-table tbody');
   const history = app.history.length ? app.history : [];
@@ -183,7 +198,10 @@ function renderJob() {
   }
 
   const running = job?.status === 'running';
-  $('#btn-run').disabled = running;
+  ['#btn-run-incremental', '#btn-run-full', '#btn-run-speed'].forEach((id) => {
+    const el = $(id);
+    if (el) el.disabled = running;
+  });
   $('#btn-test').disabled = running;
   $('#btn-check-all').disabled = running;
 }
@@ -305,9 +323,8 @@ function renderDomains() {
     : '<tr><td colspan="9" style="color:var(--muted)">没有匹配的域名</td></tr>';
 
   const stats = app.overview?.stats;
-  const ttl = app.overview?.settings.tracker?.checkTtlHours ?? 24;
   $('#domain-meta').textContent = stats
-    ? `共 ${stats.domains} 条（手动 ${stats.bySource?.manual ?? 0} / tracker ${stats.bySource?.tracker ?? 0}），启用 ${stats.enabled}，已检测 ${stats.checked} · 检测有效期 ${ttl}h · 当前显示 ${rows.length} 条`
+    ? `共 ${stats.domains} 条（手动 ${stats.bySource?.manual ?? 0} / tracker ${stats.bySource?.tracker ?? 0}），启用 ${stats.enabled}，已检测 ${stats.checked} · 当前显示 ${rows.length} 条`
     : '--';
 
   const allEnabled = rows.length > 0 && rows.every((entry) => entry.enabled);
@@ -344,8 +361,6 @@ async function loadResults() {
 }
 
 async function loadHosts() {
-  const origin = window.location.origin;
-  $('#cmd-curl').textContent = `curl -fsSL ${origin}/api/hosts/fragment | sudo bash /data/output/apply-hosts.sh`;
   try {
     const preview = await api('/api/hosts/preview');
     $('#hosts-fragment').textContent = preview.fragment || '--';
@@ -362,12 +377,6 @@ async function loadHosts() {
     $('#hosts-fragment').textContent = error.message;
     $('#hosts-preview').textContent = '';
     $('#hosts-conflicts').textContent = '--';
-  }
-  try {
-    const script = await fetch('/api/apply-script').then((res) => res.text());
-    $('#apply-script').textContent = script;
-  } catch {
-    $('#apply-script').textContent = '--';
   }
 }
 
@@ -422,7 +431,6 @@ function fillSettingsForm(settings) {
   $('#s-tr-username').value = tr.username ?? '';
   $('#s-tr-password').value = tr.password ?? '';
 
-  $('#s-checkTtlHours').value = settings.tracker?.checkTtlHours ?? 24;
   $('#s-tracker-enabled').value = String(settings.tracker?.enabled ?? true);
 
   $('#s-reload-enabled').value = String(reload.enabled !== false);
@@ -438,10 +446,10 @@ function fillSettingsForm(settings) {
   $('#s-concurrency').value = settings.cfCheck.concurrency;
   $('#s-useCustomDns').value = String(settings.cfCheck.useCustomDns !== false);
   $('#s-dnsServers').value = (settings.cfCheck.dnsServers ?? []).join(', ');
-  $('#s-writeFile').value = String(settings.apply.writeFile);
-  $('#s-local').value = String(settings.apply.local);
-  $('#s-schedule-enabled').value = String(settings.schedule.enabled);
-  $('#s-intervalMinutes').value = settings.schedule.intervalMinutes;
+  $('#s-inc-enabled').value = String(settings.schedule.incrementalEnabled ?? false);
+  $('#s-inc-minutes').value = settings.schedule.incrementalMinutes ?? 360;
+  $('#s-full-enabled').value = String(settings.schedule.fullEnabled ?? false);
+  $('#s-full-days').value = settings.schedule.fullDays ?? 30;
   $('#s-runOnStart').value = String(settings.schedule.runOnStart);
   updateNextRun();
   renderClientStatus();
@@ -468,7 +476,6 @@ function collectSettingsForm() {
     },
     tracker: {
       enabled: $('#s-tracker-enabled').value === 'true',
-      checkTtlHours: Number($('#s-checkTtlHours').value) || 24,
     },
     cfCheck: {
       mode: $('#s-mode').value,
@@ -489,12 +496,14 @@ function collectSettingsForm() {
       },
     },
     apply: {
-      writeFile: $('#s-writeFile').value === 'true',
-      local: $('#s-local').value === 'true',
+      writeFile: true,
+      local: true,
     },
     schedule: {
-      enabled: $('#s-schedule-enabled').value === 'true',
-      intervalMinutes: Number($('#s-intervalMinutes').value) || 360,
+      incrementalEnabled: $('#s-inc-enabled').value === 'true',
+      incrementalMinutes: Number($('#s-inc-minutes').value) || 360,
+      fullEnabled: $('#s-full-enabled').value === 'true',
+      fullDays: Number($('#s-full-days').value) || 30,
       runOnStart: $('#s-runOnStart').value === 'true',
     },
   };
@@ -533,29 +542,44 @@ function renderClientStatus() {
 }
 
 function updateNextRun() {
-  const next = app.overview?.schedule?.nextRunAt;
-  $('#next-run').textContent = app.overview?.settings.schedule.enabled && next
-    ? `下次执行：${fmtDateTime(next)}`
-    : '定时任务未启用';
+  const next = app.overview?.schedule?.nextRunAt ?? {};
+  const parts = [
+    next.incremental ? `增量 ${fmtDateTime(next.incremental)}` : null,
+    next.full ? `全量 ${fmtDateTime(next.full)}` : null,
+  ].filter(Boolean);
+  $('#next-run').textContent = parts.length ? `下次：${parts.join(' · ')}` : '定时任务未启用';
 }
 
 /* ------------------------------ 交互事件 ------------------------------ */
 
-$('#btn-run').addEventListener('click', async () => {
-  const flags = {};
-  $$('#flag-list input[data-flag]').forEach((input) => {
-    flags[input.dataset.flag] = input.checked;
-  });
-  const full = $('#flag-full').checked;
+const RUN_PRESETS = {
+  incremental: { flags: { syncTrackers: true, checkCf: true, speedTest: false, apply: true }, mode: 'incremental' },
+  full: { flags: { syncTrackers: false, checkCf: true, speedTest: false, apply: true }, mode: 'full' },
+  speed: { flags: { syncTrackers: false, checkCf: false, speedTest: true, apply: true }, mode: 'incremental' },
+};
+
+async function startRun(kind) {
+  const preset = RUN_PRESETS[kind];
+  if (!preset) return;
   try {
     app.logs = [];
     renderLogs();
-    await api('/api/run', { method: 'POST', body: { flags, full, test: collectTestForm() } });
-    toast('任务已启动', 'ok');
+    await api('/api/run', {
+      method: 'POST',
+      body: { flags: preset.flags, mode: preset.mode, test: collectTestForm() },
+    });
+    toast(
+      kind === 'full' ? '全量复查已启动' : kind === 'speed' ? '重新测速已启动' : '增量扫描已启动',
+      'ok',
+    );
   } catch (error) {
     toast(error.message, 'error');
   }
-});
+}
+
+$('#btn-run-incremental')?.addEventListener('click', () => startRun('incremental'));
+$('#btn-run-full')?.addEventListener('click', () => startRun('full'));
+$('#btn-run-speed')?.addEventListener('click', () => startRun('speed'));
 
 async function syncTrackers() {
   try {
@@ -569,14 +593,7 @@ async function syncTrackers() {
 $('#btn-sync-trackers')?.addEventListener('click', syncTrackers);
 $('#btn-sync-trackers-2')?.addEventListener('click', syncTrackers);
 
-$('#btn-full-check')?.addEventListener('click', async () => {
-  try {
-    await api('/api/domains/check', { method: 'POST', body: {} });
-    toast('全量托管检测已启动', 'ok');
-  } catch (error) {
-    toast(error.message, 'error');
-  }
-});
+$('#btn-full-check')?.addEventListener('click', () => startRun('full'));
 
 document.addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-test-client]');
@@ -716,26 +733,6 @@ $('#btn-check-all').addEventListener('click', async () => {
   }
 });
 
-$('#btn-apply-file').addEventListener('click', async () => {
-  try {
-    const result = await api('/api/hosts/apply', { method: 'POST', body: { mode: 'file' } });
-    toast(`已写入片段文件（${result.domainCount} 条）`, 'ok');
-    await Promise.all([loadHosts(), loadOverview()]);
-  } catch (error) {
-    toast(error.message, 'error');
-  }
-});
-
-$('#btn-apply-local').addEventListener('click', async () => {
-  try {
-    const result = await api('/api/hosts/apply', { method: 'POST', body: { mode: 'local' } });
-    toast(`已写入 ${result.targets.join(', ')}`, 'ok');
-    await Promise.all([loadHosts(), loadOverview()]);
-  } catch (error) {
-    toast(error.message, 'error');
-  }
-});
-
 $('#btn-hosts-refresh').addEventListener('click', loadHosts);
 
 $('#btn-save-settings').addEventListener('click', async () => {
@@ -829,6 +826,7 @@ async function boot() {
   } catch (error) {
     toast(`加载失败：${error.message}`, 'error');
   }
+  switchView(viewFromHash(), { syncHash: false });
   connectEvents();
 }
 

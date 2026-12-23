@@ -306,19 +306,20 @@ function speedUrlConfig(rawUrl) {
 /* ------------------------------ 主流程 ------------------------------ */
 
 export const DEFAULT_OPTIONS = {
-  count: 200,
-  concurrency: 50,
+  count: 80,
+  concurrency: 40,
   port: 443,
-  latencyLimitMs: 400,
-  downloadCount: 5,
-  downloadBytes: 10 * 1024 * 1024,
-  speedLimitMBps: 1,
+  latencyLimitMs: 300,
+  downloadCount: 3,
+  downloadBytes: 5 * 1024 * 1024,
+  speedLimitMBps: 0,
   ipVersion: 'v4',
   sourceMode: 'official',
   customIps: '',
   url: 'https://speed.cloudflare.com/__down?bytes=',
-  timeoutMs: 4000,
-  downloadTimeoutMs: 20000,
+  timeoutMs: 3000,
+  downloadTimeoutMs: 15000,
+  maxDurationMs: 180000,
 };
 
 /**
@@ -331,8 +332,14 @@ export async function runSpeedTest(options, ctx) {
   const wait = customSleep ?? sleep;
 
   const cidrs = await loadCidrs(opts.ipVersion, opts, log);
-  const ips = buildPool(cidrs, Math.max(1, Number(opts.count) || 200));
+  const ips = buildPool(cidrs, Math.max(1, Number(opts.count) || 80));
   log(`🎲 随机生成 ${ips.length} 个候选 IP（${opts.ipVersion.toUpperCase()}，端口 ${opts.port}）`);
+
+  // 总时长预算：到点后只收尾，不再发起新的探测
+  const budget = Number(opts.maxDurationMs) || 0;
+  const deadline = budget > 0 ? Date.now() + budget : 0;
+  const expired = () => (deadline ? Date.now() > deadline : false);
+  if (budget > 0) log(`⏱️ 本次测速预算 ${Math.round(budget / 1000)}s，超时自动收尾`);
 
   /* -------- 阶段 1：TCP 握手延迟 -------- */
   log(`🚀 阶段 1/3：TCP 握手延迟测速（并发 ${opts.concurrency}，超时 ${opts.timeoutMs}ms）`);
@@ -343,6 +350,7 @@ export async function runSpeedTest(options, ctx) {
     ips,
     opts.concurrency,
     async (ip) => {
+      if (expired()) return null;
       const latency = await tcpPing(ip, opts.port, opts.timeoutMs);
       completed += 1;
       if (completed % 20 === 0 || completed === ips.length) {
@@ -377,6 +385,7 @@ export async function runSpeedTest(options, ctx) {
     httpCandidates,
     opts.concurrency,
     async (item) => {
+      if (expired()) return null;
       const result = await httpProbe({
         ip: item.ip,
         port: opts.port,
@@ -411,6 +420,7 @@ export async function runSpeedTest(options, ctx) {
     downloadCandidates,
     Math.min(opts.downloadCount, 4),
     async (item) => {
+      if (expired()) return null;
       const result = await downloadProbe({
         ip: item.ip,
         port: opts.port,
@@ -435,6 +445,7 @@ export async function runSpeedTest(options, ctx) {
   );
 
   if (signal?.aborted) throw new Error('任务已手动停止');
+  if (expired()) log('⏱️ 已达到测速时长预算，使用当前最优结果收尾', 'warn');
   ranked.sort((a, b) => b.speed - a.speed || a.latency - b.latency);
   if (!ranked.length) {
     log('⚠️ 没有 IP 达到下载速度下限，退化为按 HTTP 延迟排序', 'warn');

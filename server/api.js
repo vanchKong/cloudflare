@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 
 import { currentSelection, runPipeline } from './pipeline.js';
 import { reloadAfterApply } from './reload.js';
-import { markScheduleChanged, nextRunAt } from './scheduler.js';
+import { markScheduleChanged, nextRuns } from './scheduler.js';
 import { runSpeedTest } from './speedtest.js';
 import {
   addDomains,
@@ -98,7 +98,10 @@ function overview() {
       included: selection.included.length,
       skipped: selection.skipped.length,
     },
-    schedule: { enabled: settings.schedule.enabled, intervalMinutes: settings.schedule.intervalMinutes, nextRunAt: nextRunAt() },
+    schedule: {
+      ...settings.schedule,
+      nextRunAt: nextRuns(),
+    },
     job: jobs.snapshot(),
     paths: {
       dataDir: process.env.DATA_DIR || '',
@@ -202,8 +205,11 @@ export async function handleApi(req, res, url) {
   /* ---------------- 核心流程 ---------------- */
   if (path === '/api/run' && method === 'POST') {
     if (body.flags) updateSettings({ run: body.flags });
-    const job = startJob('pipeline', '一键优选', (ctx) =>
-      runPipeline({ flags: body.flags, test: body.test, forceCheck: Boolean(body.full) }, ctx),
+    const mode = body.mode ?? (body.full ? 'full' : 'incremental');
+    const label =
+      mode === 'full' ? '全量复查' : body.flags?.speedTest && !body.flags?.checkCf ? '重新测速' : '增量扫描';
+    const job = startJob('pipeline', label, (ctx) =>
+      runPipeline({ flags: body.flags, test: body.test, mode }, ctx),
     );
     return sendJson(res, 202, { job });
   }
@@ -404,7 +410,7 @@ export async function handleApi(req, res, url) {
 
   /* ---------------- 设置 ---------------- */
   if (path === '/api/settings' && method === 'GET') {
-    return sendJson(res, 200, { settings: getSettings(), schedule: { nextRunAt: nextRunAt() } });
+    return sendJson(res, 200, { settings: getSettings(), schedule: nextRuns() });
   }
 
   if (path === '/api/settings' && method === 'PUT') {
@@ -413,7 +419,7 @@ export async function handleApi(req, res, url) {
     if (JSON.stringify(before.schedule) !== JSON.stringify(settings.schedule)) {
       markScheduleChanged();
     }
-    return sendJson(res, 200, { settings, schedule: { nextRunAt: nextRunAt() } });
+    return sendJson(res, 200, { settings, schedule: nextRuns() });
   }
 
   const error = new Error(`未找到接口：${method} ${path}`);

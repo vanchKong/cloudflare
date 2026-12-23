@@ -74,34 +74,21 @@
       <div class="col-2">
         <article class="card">
           <header class="card-head">
-            <h2>一键流程</h2>
-            <p>按勾选顺序执行：订阅刷新 → 测速 → 托管检测 → 写入 hosts</p>
+            <h2>任务</h2>
+            <p>三个动作都会自动写入 hosts，不需要手动提交</p>
           </header>
-          <div class="flag-list" id="flag-list">
-            <label class="flag">
-              <input type="checkbox" data-flag="syncTrackers">
-              <span><b>采集 tracker</b><em>从 qBittorrent / Transmission 读取</em></span>
-            </label>
-            <label class="flag">
-              <input type="checkbox" data-flag="speedTest">
-              <span><b>重新测速</b><em>TCP 延迟 → HTTP 复筛 → 下载测速</em></span>
-            </label>
-            <label class="flag">
-              <input type="checkbox" data-flag="checkCf">
-              <span><b>检测 Cloudflare 托管</b><em>直连优先，失败走代理</em></span>
-            </label>
-            <label class="flag">
-              <input type="checkbox" data-flag="apply">
-              <span><b>写入 hosts</b><em>生成受管区块并落地</em></span>
-            </label>
-            <label class="flag">
-              <input type="checkbox" id="flag-full">
-              <span><b>忽略检测缓存</b><em>全量重测所有域名</em></span>
-            </label>
-          </div>
           <div class="actions">
-            <button class="btn primary" id="btn-run">开始执行</button>
+            <button class="btn primary" id="btn-run-incremental">增量扫描</button>
+            <button class="btn ghost" id="btn-run-full">全量复查</button>
+            <button class="btn ghost" id="btn-run-speed">重新测速</button>
             <button class="btn ghost" id="btn-stop">停止任务</button>
+          </div>
+          <div class="flag-list">
+            <p class="hint">
+              增量扫描：走下载器采集新 tracker，只检测从未测过的域名。<br>
+              全量复查：不连下载器，对列表内全部域名重新检测（建议每月一次）。<br>
+              重新测速：只更新最优 IP 并重写 hosts，不重新检测域名。
+            </p>
           </div>
           <p class="hint" id="run-hint"></p>
         </article>
@@ -251,39 +238,12 @@
           </header>
           <pre class="code" id="hosts-fragment">--</pre>
           <div class="actions">
-            <button class="btn primary" id="btn-apply-file">写入片段文件</button>
-            <button class="btn ghost" id="btn-apply-local">写入容器 /etc/hosts</button>
-            <button class="btn ghost" id="btn-hosts-refresh">重新生成</button>
+            <button class="btn ghost" id="btn-hosts-refresh">刷新</button>
           </div>
+          <p class="hint">任务执行完成后会自动写入宿主机 hosts，这里只用于查看结果。</p>
         </article>
 
-        <article class="card">
-          <header class="card-head">
-            <h2>执行命令</h2>
-            <p>把最新区块应用到宿主机（幂等，可放心反复执行）</p>
-          </header>
-          <div class="command">
-            <span>容器落盘文件</span>
-            <code class="mono" id="cmd-file">sudo bash /data/output/apply-hosts.sh &lt; /data/output/hosts</code>
-            <button class="btn tiny" data-copy="cmd-file">复制</button>
-          </div>
-          <div class="command">
-            <span>通过接口拉取</span>
-            <code class="mono" id="cmd-curl">curl -fsSL http://localhost:8080/api/hosts/fragment | sudo bash /data/output/apply-hosts.sh</code>
-            <button class="btn tiny" data-copy="cmd-curl">复制</button>
-          </div>
-          <div class="command">
-            <span>crontab 每小时自动同步</span>
-            <code class="mono" id="cmd-cron">0 * * * * bash /data/output/apply-hosts.sh &lt; /data/output/hosts</code>
-            <button class="btn tiny" data-copy="cmd-cron">复制</button>
-          </div>
-          <header class="card-head sub">
-            <h2>应用脚本</h2>
-            <p>容器启动时自动生成在数据目录，可直接下载或复制</p>
-          </header>
-          <pre class="code small" id="apply-script">--</pre>
-        </article>
-      </div>
+        </div>
 
       <article class="card">
         <header class="card-head">
@@ -360,21 +320,18 @@
         <article class="card">
           <header class="card-head">
             <h2>Tracker 检测</h2>
-            <p>按域名聚合检测：首次全量，之后只测新增或缓存过期的域名</p>
+            <p>按域名聚合：增量扫描只测新域名，全量复查重测列表内全部域名</p>
           </header>
           <div class="form-grid compact">
-            <label class="field"><span>检测结果有效期（小时）</span>
-              <input type="number" id="s-checkTtlHours" min="1" step="1">
-            </label>
             <label class="field"><span>采集 tracker</span>
               <select id="s-tracker-enabled"><option value="true">开启</option><option value="false">关闭</option></select>
             </label>
           </div>
           <div class="actions">
             <button class="btn ghost" id="btn-sync-trackers-2">立即采集 tracker</button>
-            <button class="btn ghost" id="btn-full-check">全量重测</button>
+            <button class="btn ghost" id="btn-full-check">全量复查</button>
           </div>
-          <p class="hint">大种子库场景下只按 tracker 域名去重后检测，与种子数量无关；未变化且未过期的域名直接复用上次结果。</p>
+          <p class="hint">与种子数量无关：只检测去重后的 tracker 域名；未检测过的域名会在下次增量扫描时进入检测。</p>
         </article>
 
         <article class="card">
@@ -430,26 +387,25 @@
           <label class="field"><span>检测 DNS 服务器（逗号分隔）</span>
             <input type="text" id="s-dnsServers" placeholder="223.5.5.5, 119.29.29.29">
           </label>
-          <label class="field"><span>写产物文件</span>
-            <select id="s-writeFile"><option value="true">开启</option><option value="false">关闭</option></select>
-          </label>
-          <label class="field"><span>同时写入本机 hosts</span>
-            <select id="s-local"><option value="false">关闭</option><option value="true">开启</option></select>
-          </label>
         </div>
+        <p class="hint">检测结果会同时用于写入 hosts；写入在任务结束时自动完成。</p>
       </article>
 
       <article class="card">
         <header class="card-head">
           <h2>定时任务</h2>
-          <p>按周期自动执行完整流程（首轮全量，之后按有效期增量检测）</p>
+          <p>两个独立的定时：增量扫描走下载器，全量复查只针对已入列表的域名</p>
         </header>
         <div class="form-grid compact">
-          <label class="field"><span>启用定时</span>
-            <select id="s-schedule-enabled"><option value="false">关闭</option><option value="true">开启</option></select>
+          <label class="field"><span>增量扫描</span>
+            <select id="s-inc-enabled"><option value="false">关闭</option><option value="true">开启</option></select>
           </label>
-          <label class="field"><span>间隔（分钟）</span><input type="number" id="s-intervalMinutes" min="5" step="5"></label>
-          <label class="field"><span>容器启动时执行一次</span>
+          <label class="field"><span>增量间隔（分钟）</span><input type="number" id="s-inc-minutes" min="5" step="5"></label>
+          <label class="field"><span>全量复查</span>
+            <select id="s-full-enabled"><option value="false">关闭</option><option value="true">开启</option></select>
+          </label>
+          <label class="field"><span>全量间隔（天）</span><input type="number" id="s-full-days" min="1" step="1"></label>
+          <label class="field"><span>容器启动时执行一次增量</span>
             <select id="s-runOnStart"><option value="false">关闭</option><option value="true">开启</option></select>
           </label>
         </div>

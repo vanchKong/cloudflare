@@ -10,19 +10,20 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 
 const DEFAULT_SETTINGS = {
   test: {
-    count: 200,
-    concurrency: 50,
+    count: 80,
+    concurrency: 40,
     port: 443,
-    latencyLimitMs: 400,
-    downloadCount: 5,
-    downloadBytes: 10 * 1024 * 1024,
-    speedLimitMBps: 1,
+    latencyLimitMs: 300,
+    downloadCount: 3,
+    downloadBytes: 5 * 1024 * 1024,
+    speedLimitMBps: 0,
     ipVersion: 'v4',
     sourceMode: 'official',
     customIps: '',
     url: 'https://speed.cloudflare.com/__down?bytes=',
-    timeoutMs: 4000,
-    downloadTimeoutMs: 20000,
+    timeoutMs: 3000,
+    downloadTimeoutMs: 15000,
+    maxDurationMs: 180000,
   },
   proxy: {
     url: '',
@@ -33,7 +34,6 @@ const DEFAULT_SETTINGS = {
   },
   tracker: {
     enabled: true,
-    checkTtlHours: 24,
   },
   cfCheck: {
     mode: 'auto',
@@ -50,7 +50,7 @@ const DEFAULT_SETTINGS = {
   },
   apply: {
     writeFile: true,
-    local: false,
+    local: true,
   },
   run: {
     syncTrackers: true,
@@ -59,8 +59,10 @@ const DEFAULT_SETTINGS = {
     apply: true,
   },
   schedule: {
-    enabled: false,
-    intervalMinutes: 360,
+    incrementalEnabled: false,
+    incrementalMinutes: 360,
+    fullEnabled: false,
+    fullDays: 30,
     runOnStart: false,
   },
 };
@@ -78,6 +80,7 @@ const DEFAULT_STATE = {
   lastRun: null,
   lastApply: null,
   lastReload: null,
+  scheduleRuns: {},
   history: [],
 };
 

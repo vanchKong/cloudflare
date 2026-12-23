@@ -12,9 +12,9 @@
 | --- | --- |
 | 域名来源 | qB / TR 自动采集 tracker（按域名聚合，过滤 `udp://`、纯 IP、`[DHT]`）；手动输入后自动检测 |
 | 托管检测 | 公共 DNS 解析真实 IP（绕过本地 hosts）→ 直连读 `server` 头；配置了代理时，直连失败再走代理一次 |
-| 增量复查 | 检测结果有效期（默认 24h）；每轮只测「新增 + 过期」域名，与上次是否 CF 无关 |
-| 优选测速 | 官方网段加权取样 → TCP 握手延迟 → HTTP TTFB → 真实下载测速，按 MB/s 排序 |
-| hosts 写入 | 只替换受管区块，域名去重排序，附冲突检查；原子写保留 inode |
+| 增量复查 | 增量扫描只测新域名；另有一条低频「全量复查」重测列表内全部域名 |
+| 优选测速 | 官方网段加权取样 → TCP 握手延迟 → HTTP TTFB → 真实下载测速，带总时长预算 |
+| hosts 写入 | 任务结束自动写入，只替换受管区块，域名去重排序，附冲突检查 |
 | 写入后动作 | 受管区块内容变化时，qB/TR 走 API 重新汇报（不重启），MP/IYUU 重启容器 |
 | 调度与观测 | 定时任务、启动即跑、SSE 实时日志、历史记录、单域名重检 |
 | 域名删除 | 只移除当前记录，不做永久屏蔽；下次采集到会重新加入并重新检测 |
@@ -33,13 +33,17 @@ Cloudflare 网段 → 测速 → 最优 IP ────────────�
 ```yaml
 services:
   cfst-opt:
-    build: .
+    build:
+      context: .
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-docker.m.daocloud.io/library/node:22-alpine}
+    image: cfst-opt:latest
     container_name: cfst-opt
     restart: unless-stopped
     network_mode: host
     environment:
       - TZ=Asia/Shanghai
-      - PORT=8080
+      - PORT=9101
       - DATA_DIR=/data
       - HOSTS_FILE=/hosts
       - DOCKER_SOCKET=/var/run/docker.sock
@@ -51,17 +55,24 @@ services:
 
 ```bash
 docker compose up -d --build
-# 打开 http://<机器IP>:8080
+# 打开 http://<机器IP>:9101
+```
+
+基础镜像默认走 DaoCloud 加速源；海外网络可覆盖：
+
+```bash
+NODE_IMAGE=node:22-alpine docker compose build
 ```
 
 首次使用：
 
 1. **设置 → 下载器**：填 qBittorrent / Transmission 地址与账号，点「测试连接」。
-2. **托管判定与写入**：勾上「同时写入本机 hosts」（容器直接维护宿主机 hosts 的受管区块）。
-3. **写入后动作**：按需填 qB / TR / MoviePilot / IYUU 的容器名（留空则不处理）。
-4. 概览 → 勾选 tracker 采集 / 测速 / 检测 / 写入 → 开始执行；之后可开定时任务。
+2. **写入后动作**：按需填 qB / TR / MoviePilot / IYUU 的容器名（留空则不处理）。
+3. 概览 → 点「增量扫描」完成首轮采集与写入；之后按需配置两个定时任务。
 
-`network_mode: host` 的取舍：测速结果就是宿主机真实网络（推荐），但 `ports:` 不生效、直接占用宿主 `8080`，且仅 Linux 支持；不要把宿主 `/etc/hosts` 映射成容器自己的 `/etc/hosts`，必须挂到 `/host/hosts` 这类独立路径。
+任务结束会自动写入宿主机 hosts，不需要再手动点写入。页面支持 hash 直达：`#/overview`、`#/test`、`#/domains`、`#/hosts`、`#/settings`。
+
+`network_mode: host` 的取舍：测速结果就是宿主机真实网络（推荐），但 `ports:` 不生效、直接占用宿主 `9101`，且仅 Linux 支持；不要把宿主 `/etc/hosts` 映射成容器自己的 `/etc/hosts`，必须挂到 `/hosts` 这类独立路径。
 
 ### 容器是怎么修改宿主机 hosts 的
 
@@ -87,10 +98,14 @@ docker compose up -d --build
 
 - **两个来源**：tracker 自动采集、手动输入（添加即自动检测）。
 - **删除**：只移除记录，不影响已写入的 hosts；下次采集到同一域名会重新加入并重新检测。想让它立刻从 hosts 消失，删完再执行一次写入即可。只想暂时不处理，请用列表里的启用开关，而不是删除。
-- **周期复查**：启用中的域名全部参与，不区分上次是否 CF；每轮仅检测从未检测或超过有效期的域名。实际复查节奏 ≈ max(检测有效期, 定时任务间隔)。
+- **两条定时**：
+  - **增量扫描**（默认每 6 小时）：走下载器采集 tracker，只检测从未检测过的域名；
+  - **全量复查**（默认每 30 天）：不连下载器，对列表内全部域名重新检测。
+  - 两者都会在结束后自动重写 hosts；也可随时在概览手动触发。
 - **代理**（设置 → 检测代理，只填地址即生效）：作用是提高检测准确率——直连拿不到结果时再走一遍代理。留空则完全跳过这一步。
   - 代理只用于**检测**，不参与测速（测速必须直连才有意义）。
   - 代理路径由代理服务器解析域名并建立隧道，**不读本地 hosts**；因此无论是否 host 网络，代理检测的结果都不会因为 hosts 已写入优选 IP 而被污染。
+- **下载器地址**：host 网络下填 `http://127.0.0.1:<宿主映射端口>`，不要填容器名。TR 会自动探测 `/transmission/rpc`、`/rpc` 等路径；qB 遇到 Host header 校验的 401/403 会自动换 `localhost` 重试。
 
 ### 写入后重连 / 重启容器
 

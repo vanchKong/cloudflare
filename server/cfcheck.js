@@ -107,14 +107,6 @@ export async function checkDomain(domain, options = {}) {
   return { ...direct, via: 'direct', address: resolved.address ?? null, proxyError: proxied.error ?? null };
 }
 
-export function isCheckExpired(check, ttlHours) {
-  if (!check?.checkedAt) return true;
-  const ttl = Number(ttlHours);
-  if (!Number.isFinite(ttl) || ttl <= 0) return true;
-  const age = Date.now() - new Date(check.checkedAt).getTime();
-  return age > ttl * 3600 * 1000;
-}
-
 export async function checkDomains(domains, options, ctx) {
   const { log, progress, signal } = ctx;
   const concurrency = Math.max(1, options.concurrency ?? 8);
