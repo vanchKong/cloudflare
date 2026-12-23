@@ -234,10 +234,12 @@ export async function checkDomains(domains, options, ctx) {
     nonCf: results.filter((item) => item?.isCf === false).length,
     unknown: results.filter((item) => item && item.isCf !== true && item.isCf !== false).length,
     viaProxy: results.filter((item) => item?.via === 'proxy').length,
+    retested: results.filter((item) => item?.trackerProbe).length,
   };
   log(
     `📊 托管检测完成：CF ${summary.cf} / 非 CF ${summary.nonCf} / 未知 ${summary.unknown}` +
-      (summary.viaProxy ? `（其中 ${summary.viaProxy} 个通过代理检测）` : ''),
+      (summary.viaProxy ? `（其中 ${summary.viaProxy} 个通过代理检测）` : '') +
+      (summary.retested ? `（其中 ${summary.retested} 个是 1、2 步无结论后才按 passkey 全链接复测）` : ''),
   );
   return results.filter(Boolean);
 }
