@@ -12,8 +12,8 @@
 | --- | --- |
 | 访问控制 | 设置 `WEB_PASSWORD` 后启用密码登录（会话 Cookie，7 天有效），留空则公开访问 |
 | 域名来源 | qB / TR 自动采集 tracker（按域名聚合，收 udp/http/https，过滤纯 IP、`[DHT]`）；手动输入后自动检测 |
-| 托管检测 | 公共 DNS 解析真实 IP（绕过本地 hosts）→ 落在 CF 官方网段直接判定托管；不在网段的再读 `server` 头，失败可选代理 |
-| 任务 | 立即采集 / 增量扫描 / 全量采集 / 重新测速，各自带运行中状态与停止按钮 |
+| 托管检测 | 公共 DNS 解析真实 IP（绕过本地 hosts）→ 落在 CF 官方网段直接判定托管；不在网段的读 `server` 头，仍无结论时额外用一条带 passkey 的 tracker 地址复测，失败可选代理 |
+| 任务 | 立即采集 / 增量扫描 / 全量采集 / 检测托管状态 / 重新测速，各自带运行中状态与停止按钮 |
 | 优选测速 | 官方网段加权取样 → TCP 握手延迟 → HTTP TTFB → 真实下载测速，带总时长预算 |
 | hosts 写入 | 任务结束自动写入，只替换受管区块，域名去重排序，附冲突检查 |
 | 写入后动作 | 受管区块内容变化时，qB/TR 走 API 重新汇报（不重启），MP/IYUU 重启容器 |
@@ -106,7 +106,10 @@ NODE_IMAGE=node:22-alpine docker compose build
   - **增量扫描**（默认每 6 小时）：走下载器采集 tracker，只检测从未检测过的域名；
   - **全量采集**（默认每 30 天）：同样先采集 tracker，再把列表内全部域名重新检测一遍；
   - 两者都会在结束后自动重写 hosts；也可在概览随时手动执行（全量采集会先弹确认）。
-- **托管判定**：公共 DNS 解析出的 IP 落在 Cloudflare 官方网段即判定为 CF 托管——只跑 UDP 的 tracker 域名不一定开放 443，靠这个方式才不会漏判；不在 CF 网段的才去读 `server` 头确认。
+- **托管判定**：公共 DNS 解析出的 IP 落在 Cloudflare 官方网段即判定为 CF 托管——只跑 UDP 的 tracker 域名不一定开放 443，靠这个方式才不会漏判；不在 CF 网段的先按常规请求 `/` 读 `server` 头，**仍拿不到结论时再额外用一条带 passkey 的完整 tracker 地址复测一次**（多轮采集时随机取一条）。全量采集、增量扫描、手动添加后的自动检测、手动点「检测」都会走这套流程，只有「未知」的域名才会多跑这一步。
+- **手动指定类型**：域名列表的「指定」列可把单个域名固定为 `CF` / `非 CF` / `未检测`，默认「自动」跟随检测结果；手动指定优先于自动检测，重新检测也不会被覆盖。
+- **写入范围**：固定为「确认托管在 CF」或「手动指定为 CF」的启用域名，不再提供其它判定模式。
+- **手动检测**：概览的「检测托管状态」和域名页的按钮都会重测全部启用域名，只更新检测结果，不写 hosts。
 - **代理**（设置 → 检测代理，只填地址即生效）：作用是提高检测准确率——直连拿不到结果时再走一遍代理。留空则完全跳过这一步。
   - 代理只用于**检测**，不参与测速（测速必须直连才有意义）。
   - 代理路径由代理服务器解析域名并建立隧道，**不读本地 hosts**；因此无论是否 host 网络，代理检测的结果都不会因为 hosts 已写入优选 IP 而被污染。
@@ -147,7 +150,7 @@ NODE_IMAGE=node:22-alpine docker compose build
 | POST | `/api/trackers/sync` | 立即采集：从 qBittorrent / Transmission 采集 tracker |
 | POST | `/api/clients/test` | 下载器连通性测试 |
 | POST | `/api/domains/check` | 托管检测（给定域名或全部启用域名） |
-| GET/POST/DELETE/PATCH | `/api/domains` | 域名增删改查 |
+| GET/POST/DELETE/PATCH | `/api/domains` | 域名增删改查（PATCH 支持 `enabled` 与 `manual`：`cf` / `non-cf` / `unknown` / `null`） |
 | GET | `/api/hosts/preview` | 受管区块、合并预览与冲突列表 |
 | POST | `/api/hosts/apply` | 落地（`file` / `local` / `both`） |
 | POST | `/api/reload` | 手动触发重连/重启 |
@@ -157,6 +160,7 @@ NODE_IMAGE=node:22-alpine docker compose build
 
 ### 常见问题
 
+- **qB 测试报 `realm="Transmission"` / 用户名不能为空？** 前者是 qB 那一栏填了 Transmission 的 RPC 端口（如 9094），改成 qBittorrent WebUI 的端口；后者是 qB WebUI 必填用户名（默认 `admin`，初始密码看容器首次启动日志），空用户名会被 qB 记为登录失败。地址写成 `http://` 但 qB 开了 HTTPS 时会自动换 `https://` 再试一次；开启「localhost 免密」时登录失败也会自动改用免密接口。
 - **检测结果全是「未知」？** 先确认能直连 443；Clash 等 fake-ip 环境会自动跳过 `198.18.x.x` 保留地址改用系统 DNS，仍失败再配置代理。
 - **每次都要重启容器吗？** 不需要。只有受管区块变化时才动作，且 qB/TR 默认只重新汇报。
 - **Web 暴露在公网安全吗？** 设置 `WEB_PASSWORD` 后所有页面与接口都需要登录（`/login` 除外），仍建议配合防火墙限制来源；留空时是完全没有鉴权的。

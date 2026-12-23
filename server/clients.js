@@ -147,15 +147,37 @@ async function qbLogin(config, variant = {}) {
   const body = new URLSearchParams({ username: config.username ?? '', password: config.password ?? '' }).toString();
   const res = await request(`${base}/api/v2/auth/login`, { method: 'POST', headers, body });
   const tag = hostHeader ? `Host=${hostHeader}` : 'Host=默认';
+  const www = String(res.headers['www-authenticate'] ?? '');
+  const realm = /realm\s*=\s*"?([^"]+)"?/i.exec(www)?.[1] ?? '';
 
   if (res.status === 401 || res.status === 403) {
-    const www = res.headers['www-authenticate'];
-    throw new Error(
-      `${tag} → HTTP ${res.status}${www ? `（WWW-Authenticate: ${www}，说明前置了 Basic 认证）` : ''}`,
+    if (/banned/i.test(res.text)) {
+      const error = new Error(
+        'qBittorrent 已封禁当前出口 IP（多次登录失败触发）：到 qB 的 WebUI 选项里解除封禁或重启 qB 后再测试',
+      );
+      error.fatal = true;
+      throw error;
+    }
+    const error = new Error(
+      /transmission/i.test(realm)
+        ? `${tag} → HTTP ${res.status}：这个地址返回的是 Transmission 的认证挑战（realm="${realm}"），端口填成了 Transmission 的 RPC 端口，请改成 qBittorrent WebUI 端口`
+        : `${tag} → HTTP ${res.status}${www ? `（WWW-Authenticate: ${www}，说明前置了 Basic 认证）` : ''}`,
     );
+    // 服务认错了：换 Host/认证组合只会继续撞同一个端口
+    if (/transmission/i.test(realm)) error.fatal = true;
+    throw error;
   }
   if (res.status !== 200) throw new Error(`${tag} → 登录失败（HTTP ${res.status}）`);
-  if (res.text.trim() !== 'Ok.') throw new Error(`${tag} → 用户名或密码错误`);
+  if (res.text.trim() !== 'Ok.') {
+    const error = new Error(
+      config.username
+        ? `${tag} → 用户名或密码错误（qB 已记录一次登录失败；连续失败可能触发 IP 封禁，请核对后再点测试）`
+        : `${tag} → 用户名不能为空：qBittorrent Web UI 需要填写用户名（密码可以为空）`,
+    );
+    // 凭证问题重试无用，而且会累积 qB 的失败次数
+    error.fatal = true;
+    throw error;
+  }
   return {
     base,
     origin,
@@ -168,37 +190,73 @@ async function qbLogin(config, variant = {}) {
 /**
  * 兼容不同 qB 部署：直接访问、Host header 校验、前置 Basic 认证、CSRF 头敏感等情况，
  * 依次尝试多种 Host/认证组合，返回第一个登录成功的会话。
+ * http/https 协议写反时会自动换另一种协议再试一次。
  */
-export async function createQbSession(config) {
-  const port = new URL(baseUrl(config.url)).port;
-  const localHost = `localhost${port ? `:${port}` : ''}`;
-  const loopHost = `127.0.0.1${port ? `:${port}` : ''}`;
-  const variants = [
-    {},
-    { hostHeader: localHost },
-    { hostHeader: loopHost },
-    { hostHeader: localHost, noReferer: true },
-    { basic: true },
-    { hostHeader: localHost, basic: true, noReferer: true },
-  ];
+function candidateBases(raw) {
+  const base = baseUrl(raw);
+  const list = [base];
+  try {
+    const alt = new URL(base);
+    alt.protocol = alt.protocol === 'http:' ? 'https:' : 'http:';
+    const text = alt.toString().replace(/\/$/, '');
+    if (!list.includes(text)) list.push(text);
+  } catch {
+    // 地址无效时交给正常流程报错
+  }
+  return list;
+}
 
+// 开启「localhost 免密」时接口可直接访问，登录反而会失败
+async function hasOpenAccess(base) {
+  try {
+    const res = await request(`${base}/api/v2/app/version`, { timeoutMs: 5000 });
+    return res.status === 200 && /^v?\d/.test(res.text.trim());
+  } catch {
+    return false;
+  }
+}
+
+export async function createQbSession(config) {
   const failures = [];
   let authFailed = false;
-  for (const variant of variants) {
-    try {
-      return await qbLogin(config, variant);
-    } catch (error) {
-      failures.push(error.message);
-      if (/HTTP 40[13]/.test(error.message)) authFailed = true;
+
+  for (const base of candidateBases(config.url)) {
+    const credentials = { ...config, url: base };
+    const port = new URL(base).port;
+    const localHost = `localhost${port ? `:${port}` : ''}`;
+    const loopHost = `127.0.0.1${port ? `:${port}` : ''}`;
+    const variants = [
+      {},
+      { hostHeader: localHost },
+      { hostHeader: loopHost },
+      { hostHeader: localHost, noReferer: true },
+      { basic: true },
+      { hostHeader: localHost, basic: true, noReferer: true },
+    ];
+
+    for (const variant of variants) {
+      try {
+        return await qbLogin(credentials, variant);
+      } catch (error) {
+        // 凭证错误或地址指到了别的服务：先看是不是免密访问，否则直接报错
+        if (error.fatal) {
+          if (await hasOpenAccess(base)) {
+            return { base, origin: base, hostHeader: null, authorization: null, cookie: '' };
+          }
+          throw error;
+        }
+        failures.push(error.message);
+        if (/HTTP 40[13]/.test(error.message)) authFailed = true;
+      }
     }
   }
 
   const hint = authFailed
-    ? '；持续 401/403 一般是前置反向代理要求 Basic 认证、IP 被封禁，或 WebUI 未开启'
+    ? '；连续 401/403 一般是前置反向代理要求 Basic 认证、IP 被封禁，或 WebUI 未开启'
     : '';
   const unique = [...new Set(failures)];
-  const shown = unique.slice(0, 3).join('；') + (unique.length > 3 ? `；另有 ${unique.length - 3} 种组合同样失败` : '');
-  throw new Error(`qBittorrent 连接失败（已尝试多种 Host/认证组合）：${shown}${hint}`);
+  const shown = unique.slice(0, 4).join('；') + (unique.length > 4 ? `；另有 ${unique.length - 4} 种组合同样失败` : '');
+  throw new Error(`qBittorrent 连接失败（目标 ${candidateBases(config.url).join(' / ')}）：${shown}${hint}`);
 }
 
 async function qbGetJson(session, path) {
@@ -212,17 +270,48 @@ async function qbGetJson(session, path) {
   }
 }
 
+/**
+ * 从同一域名的多条 tracker 地址里挑一条用于托管检测：
+ * 优先 http/https 且带路径/参数的完整地址（通常带 passkey），随机取一条即可。
+ */
+function probeScore(url) {
+  const text = String(url ?? '');
+  if (/^https:/i.test(text)) return 2;
+  if (/^http:/i.test(text)) return 1;
+  return 0;
+}
+
+function pickProbeUrl(urls) {
+  const httpUrls = urls.filter((item) => /^https?:\/\//i.test(String(item ?? '')));
+  if (!httpUrls.length) return null;
+  const full = httpUrls.filter((item) => {
+    try {
+      const parsed = new URL(item);
+      return parsed.pathname.length > 1 || parsed.search.length > 1;
+    } catch {
+      return false;
+    }
+  });
+  const pool = full.length ? full : httpUrls;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
 function aggregate(rawTrackers) {
   const hosts = new Map();
   for (const item of rawTrackers) {
     const url = typeof item === 'string' ? item : item?.url;
     const host = trackerHost(url);
     if (!host) continue;
-    const current = hosts.get(host) ?? { host, url, count: 0 };
+    const current = hosts.get(host) ?? { host, urls: [], count: 0 };
     current.count += 1;
+    if (url) current.urls.push(url);
     hosts.set(host, current);
   }
-  return [...hosts.values()];
+  return [...hosts.values()].map((item) => ({
+    host: item.host,
+    url: pickProbeUrl(item.urls) ?? item.urls[0] ?? null,
+    count: item.count,
+  }));
 }
 
 export async function fetchQbittorrentTrackers(config, ctx) {
@@ -325,7 +414,11 @@ class TransmissionSession {
     try {
       parsed = JSON.parse(res.text);
     } catch {
-      throw new Error('Transmission 返回非 JSON 数据');
+      throw new Error(
+        /qBittorrent/i.test(res.text)
+          ? '这个地址返回的是 qBittorrent 的 Web 页面：请填 Transmission 的 RPC 地址（如 http://127.0.0.1:9091）'
+          : 'Transmission 返回非 JSON 数据',
+      );
     }
     if (parsed.result !== 'success') throw new Error(`Transmission RPC 失败：${parsed.result}`);
     return parsed.arguments ?? {};
@@ -464,6 +557,8 @@ export async function syncEnabledTrackers(settings, ctx) {
   for (const item of merged) {
     const current = byHost.get(item.host) ?? { host: item.host, url: item.url, count: 0, client: item.client };
     current.count += item.count ?? 1;
+    // 多客户端/多地址时优先保留 http(s) 的完整地址
+    if (probeScore(item.url) > probeScore(current.url)) current.url = item.url;
     if (item.client && !String(current.client ?? '').includes(item.client)) {
       current.client = current.client ? `${current.client},${item.client}` : item.client;
     }

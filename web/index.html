@@ -112,6 +112,17 @@
               </div>
             </div>
 
+            <div class="task" data-task="check">
+              <div class="task-main">
+                <div class="task-title">检测托管状态<span class="badge" data-task-state>空闲</span></div>
+                <p class="task-desc">重新检测全部启用域名是否托管在 CF，不写 hosts、不采集 tracker</p>
+              </div>
+              <div class="btn-group">
+                <button class="btn ghost" data-start="check">执行</button>
+                <button class="btn ghost" data-stop="check" disabled>停止</button>
+              </div>
+            </div>
+
             <div class="task" data-task="speed">
               <div class="task-main">
                 <div class="task-title">重新测速<span class="badge" data-task-state>空闲</span></div>
@@ -252,7 +263,7 @@
             <thead>
               <tr>
                 <th class="col-check"><input type="checkbox" id="domain-check-all"></th>
-                <th>域名</th><th>来源</th><th>类型</th><th>站点</th><th>检测结果</th><th>写入</th><th></th>
+                <th>域名</th><th>来源</th><th>类型</th><th>站点</th><th>检测结果</th><th>指定</th><th>写入</th><th></th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -353,12 +364,6 @@
             <p>决定哪些域名进入 hosts；写入在任务结束时自动完成</p>
           </header>
           <div class="form-grid compact">
-            <label class="field"><span>判定模式</span>
-              <select id="s-mode">
-                <option value="auto">auto：只写入确认托管在 CF 的域名</option>
-                <option value="off">off：不判断，全部启用域名都写入</option>
-              </select>
-            </label>
             <label class="field"><span>检测超时 (ms)</span><input type="number" id="s-timeoutMs" min="1000" step="500"></label>
             <label class="field"><span>重试次数</span><input type="number" id="s-retries" min="1" max="5"></label>
             <label class="field"><span>检测并发</span><input type="number" id="s-concurrency" min="1" max="32"></label>
@@ -372,7 +377,7 @@
               <input type="text" id="s-dnsServers" placeholder="223.5.5.5, 119.29.29.29">
             </label>
           </div>
-          <p class="hint">解析结果落在 Cloudflare 官方网段即视为托管在 CF，不再依赖 443 端口是否有响应。</p>
+          <p class="hint">只写入「确认托管在 CF」或「手动指定为 CF」的启用域名；解析结果落在 Cloudflare 官方网段即视为托管在 CF，不再依赖 443 端口是否有响应。</p>
         </article>
 
         <article class="card">

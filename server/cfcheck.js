@@ -7,15 +7,15 @@ function isCloudflare(server) {
   return CF_RE.test(server);
 }
 
-async function probe(domain, { timeoutMs, proxy, address }) {
+async function probe(domain, { timeoutMs, proxy, address, port = 443, path = '/' }) {
   let server = '';
   let error = null;
 
   try {
     const head = await httpsRequest({
       host: domain,
-      port: 443,
-      path: '/',
+      port,
+      path,
       method: 'HEAD',
       proxy,
       address,
@@ -31,8 +31,8 @@ async function probe(domain, { timeoutMs, proxy, address }) {
     try {
       const get = await httpsRequest({
         host: domain,
-        port: 443,
-        path: '/',
+        port,
+        path,
         method: 'GET',
         proxy,
         address,
@@ -69,17 +69,53 @@ async function resolveAddress(domain, options) {
 }
 
 /**
+ * 复测目标：tracker 域名通常只认带 passkey 的 announce 路径，
+ * 常规请求 / 被拒绝时，用它额外探测一次。
+ */
+function probeTarget(domain, options) {
+  const probe = options.probes?.[domain];
+  const port = Number(probe?.port) || 443;
+  const path = typeof probe?.path === 'string' && probe.path.startsWith('/') ? probe.path : '/';
+  return { port, path };
+}
+
+/**
+ * 从域名记录里提取可用的探测路径（仅 http/https 的 tracker 地址）。
+ */
+export function buildProbes(entries) {
+  const probes = {};
+  for (const entry of entries ?? []) {
+    const url = entry?.trackerUrl;
+    if (!entry?.domain || !url || !/^https?:\/\//i.test(url)) continue;
+    try {
+      const parsed = new URL(url);
+      const https = parsed.protocol === 'https:';
+      probes[entry.domain] = {
+        // http 的 tracker 也要用 TLS 探测，端口回落到 443
+        port: https ? Number(parsed.port) || 443 : 443,
+        path: `${parsed.pathname || '/'}${parsed.search}`,
+      };
+    } catch {
+      // 地址异常时用默认的 /
+    }
+  }
+  return probes;
+}
+
+/**
  * 托管检测：
  * 1) 用公共 DNS 解析真实 IP（绕过本地 /etc/hosts）；落在 Cloudflare 官方网段即判定托管在 CF ——
  *    这类域名（如只跑 UDP 的 tracker）不一定开放 443，靠 server 头反而检测不到；
  * 2) 不在 CF 网段时，直连该 IP + 原域名 SNI 读取 server 头确认；
  * 3) 直连失败时（可选）改走代理——由代理解析域名，同样不受本地 hosts 影响。
  */
-export async function checkDomain(domain, options = {}) {
+async function standardCheck(domain, options = {}) {
   const timeoutMs = options.timeoutMs ?? 8000;
   const retries = Math.max(1, options.retries ?? 2);
   const proxy = options.proxy ?? null;
   const allowProxyFallback = Boolean(proxy) && options.checkFallback !== false;
+  const port = Number(options.port) || 443;
+  const path = typeof options.path === 'string' && options.path.startsWith('/') ? options.path : '/';
   const resolved = await resolveAddress(domain, options);
 
   if (!resolved.error && isCloudflareIp(resolved.address)) {
@@ -95,7 +131,7 @@ export async function checkDomain(domain, options = {}) {
 
   if (resolved.error) {
     if (allowProxyFallback) {
-      const proxied = await attempt(domain, { domain, timeoutMs, retries, proxy });
+      const proxied = await attempt(domain, { domain, timeoutMs, retries, proxy, port, path });
       if (proxied.isCf !== null) {
         return { ...proxied, via: 'proxy', directError: `DNS 解析失败：${resolved.error}` };
       }
@@ -109,16 +145,34 @@ export async function checkDomain(domain, options = {}) {
     };
   }
 
-  const direct = await attempt(domain, { timeoutMs, retries, proxy: null, address: resolved.address });
+  const direct = await attempt(domain, { timeoutMs, retries, proxy: null, address: resolved.address, port, path });
   if (direct.isCf !== null || !allowProxyFallback) {
     return { ...direct, via: 'direct', address: resolved.address ?? null };
   }
 
-  const proxied = await attempt(domain, { timeoutMs, retries, proxy });
+  const proxied = await attempt(domain, { timeoutMs, retries, proxy, port, path });
   if (proxied.isCf !== null) {
     return { ...proxied, via: 'proxy', directError: direct.error ?? null };
   }
   return { ...direct, via: 'direct', address: resolved.address ?? null, proxyError: proxied.error ?? null };
+}
+
+/**
+ * 先按常规方式（请求 /）检测；仍然拿不到结论时，
+ * 再用该域名一条带 passkey 的完整 tracker 地址额外复测一次。
+ */
+export async function checkDomain(domain, options = {}) {
+  const primary = await standardCheck(domain, options);
+  if (primary.isCf !== null) return primary;
+
+  const target = probeTarget(domain, options);
+  if (target.port === 443 && target.path === '/') return primary;
+
+  const extra = await standardCheck(domain, { ...options, ...target });
+  if (extra.isCf === null) {
+    return { ...primary, passkeyError: extra.error ?? null };
+  }
+  return { ...extra, trackerProbe: true };
 }
 
 export async function checkDomains(domains, options, ctx) {
@@ -138,7 +192,11 @@ export async function checkDomains(domains, options, ctx) {
       results[index] = result;
       done += 1;
       progress({ stage: 'check', done, total: domains.length, label: 'CF 托管检测' });
-      const via = result.via === 'proxy' ? '（代理）' : result.via === 'dns' ? '（DNS 网段）' : '';
+      const via = [
+        result.via === 'proxy' ? '（代理）' : '',
+        result.via === 'dns' ? '（DNS 网段）' : '',
+        result.trackerProbe ? '（passkey 复测）' : '',
+      ].join('');
       const ip = result.address ? ` @${result.address}` : '';
       if (result.isCf === true) log(`✅ ${domain}${via}${ip}：Cloudflare（${result.server}）`);
       else if (result.isCf === false) log(`ℹ️ ${domain}${via}${ip}：非 Cloudflare（${result.server || '无 server 头'}）`);

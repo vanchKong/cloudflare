@@ -858,6 +858,21 @@ body {
   align-self: center;
 }
 
+.table select.mini-select {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-soft);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+
+  &:focus {
+    border-color: rgba(246, 130, 31, 0.55);
+  }
+}
+
 /* ------------------------------ 登录页 ------------------------------ */
 
 .auth-screen {

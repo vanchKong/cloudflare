@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 
-import { checkDomains } from './cfcheck.js';
+import { buildProbes, checkDomains } from './cfcheck.js';
 import { authEnabled, clearSessionCookie, createSessionCookie, isAuthenticated, verifyPassword } from './auth.js';
 import { syncEnabledTrackers, testClient } from './clients.js';
 import { dockerAvailable, listContainers } from './docker.js';
@@ -37,6 +37,7 @@ import {
   setBestIp,
   setClientStatus,
   setDomainsEnabled,
+  setDomainsManual,
   updateSettings,
 } from './store.js';
 import { parseProxy } from './transport.js';
@@ -98,7 +99,6 @@ function overview() {
     proxy: settings.proxy?.url ? { url: settings.proxy.url } : null,
     stats: getStats(),
     selection: {
-      mode: selection.mode,
       included: selection.included.length,
       skipped: selection.skipped.length,
     },
@@ -144,13 +144,12 @@ function requireBestIp() {
 
 function currentFragment() {
   const ip = requireBestIp();
-  const { included, skipped, mode } = currentSelection();
+  const { included, skipped } = currentSelection();
   const domains = included.map((entry) => entry.domain);
   return {
     ip,
     domains,
     skipped: skipped.length,
-    mode,
     fragment: buildFragment(ip, domains),
     conflicts: findConflicts(domains),
   };
@@ -286,12 +285,21 @@ export async function handleApi(req, res, url) {
       error.status = 400;
       throw error;
     }
-    const options = checkOptions();
-    const job = startJob('check', `托管检测（${targets.length} 个域名）`, async (ctx) => {
-      const results = await checkDomains(targets, options, ctx);
-      applyCheckResults(results);
-      return { checked: results.length };
-    });
+    const entryMap = new Map(state.domains.map((entry) => [entry.domain, entry]));
+    const probes = buildProbes(targets.map((domain) => entryMap.get(domain) ?? { domain }));
+    const options = { ...checkOptions(), probes };
+    const job = startJob(
+      'check',
+      `检测托管状态（${targets.length} 个域名）`,
+      async (ctx) => {
+        const results = await checkDomains(targets, options, ctx);
+        applyCheckResults(results);
+        const cf = results.filter((item) => item.isCf === true).length;
+        ctx.log(`📊 托管检测结束：CF ${cf} / 其它 ${results.length - cf}`, cf ? 'info' : 'warn');
+        return { checked: results.length, cf };
+      },
+      { task: 'check' },
+    );
     return sendJson(res, 202, { job });
   }
 
@@ -368,12 +376,16 @@ export async function handleApi(req, res, url) {
   }
 
   if (path === '/api/domains' && method === 'PATCH') {
-    if (typeof body.enabled !== 'boolean') {
-      const error = new Error('缺少 enabled 参数');
+    const hasEnabled = typeof body.enabled === 'boolean';
+    const hasManual = body.manual !== undefined;
+    if (!hasEnabled && !hasManual) {
+      const error = new Error('缺少 enabled 或 manual 参数');
       error.status = 400;
       throw error;
     }
-    const updated = setDomainsEnabled(body.domains ?? [], body.enabled);
+    const updated = {};
+    if (hasEnabled) updated.enabled = setDomainsEnabled(body.domains ?? [], body.enabled);
+    if (hasManual) updated.manual = setDomainsManual(body.domains ?? [], body.manual);
     return sendJson(res, 200, { updated });
   }
 

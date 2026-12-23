@@ -33,7 +33,6 @@ const DEFAULT_SETTINGS = {
     transmission: { enabled: false, url: 'http://127.0.0.1:9091', username: '', password: '' },
   },
   cfCheck: {
-    mode: 'auto',
     timeoutMs: 8000,
     retries: 2,
     concurrency: 8,
@@ -166,6 +165,7 @@ function newDomainEntry(domain, extra = {}) {
     group: '自定义',
     source: 'manual',
     enabled: true,
+    manual: null,
     client: null,
     trackerUrl: null,
     lastSeenAt: null,
@@ -207,6 +207,33 @@ export function setDomainsEnabled(input, enabled) {
       entry.enabled = Boolean(enabled);
       count += 1;
     }
+  }
+  saveState();
+  return count;
+}
+
+/**
+ * 生效的托管状态：手动指定优先于自动检测结果。
+ * true = 托管在 CF，false = 非 CF，null = 未检测/未知。
+ */
+export function effectiveCf(entry) {
+  if (entry?.manual === 'cf') return true;
+  if (entry?.manual === 'non-cf') return false;
+  if (entry?.manual === 'unknown') return null;
+  return entry?.check?.isCf ?? null;
+}
+
+const MANUAL_VALUES = new Set(['cf', 'non-cf', 'unknown']);
+
+export function setDomainsManual(input, manual) {
+  const list = new Set(normalizeDomains(input));
+  const value = MANUAL_VALUES.has(manual) ? manual : null;
+  const st = getState();
+  let count = 0;
+  for (const entry of st.domains) {
+    if (!list.has(entry.domain)) continue;
+    entry.manual = value;
+    count += 1;
   }
   saveState();
   return count;
@@ -273,6 +300,24 @@ export function getStats() {
 }
 
 /**
+ * tracker 地址优先级：https > http > udp，
+ * 保证后续托管检测能拿一条带 passkey 的完整地址去探测。
+ */
+function trackerUrlScore(url) {
+  const text = String(url ?? '');
+  if (/^https:/i.test(text)) return 3;
+  if (/^http:/i.test(text)) return 2;
+  if (/^udp:/i.test(text)) return 1;
+  return 0;
+}
+
+function betterTrackerUrl(current, next) {
+  if (!next) return current ?? null;
+  if (!current) return next;
+  return trackerUrlScore(next) >= trackerUrlScore(current) ? next : current;
+}
+
+/**
  * 合并 qBittorrent / Transmission 解析出的 tracker 域名：
  * 已存在则刷新 lastSeenAt，本轮不再出现的 tracker 来源记录会被移除，
  * 手动与 tracker 来源的域名不受影响。
@@ -290,7 +335,7 @@ export function mergeTrackers(list) {
     const existing = map.get(item.host);
     if (existing) {
       existing.lastSeenAt = now;
-      existing.trackerUrl = item.url ?? existing.trackerUrl;
+      existing.trackerUrl = betterTrackerUrl(existing.trackerUrl, item.url);
       existing.client = existing.client && !existing.client.includes(item.client ?? '') && item.client
         ? `${existing.client},${item.client}`
         : existing.client ?? item.client ?? null;

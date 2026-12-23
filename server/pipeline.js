@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 
-import { checkDomains } from './cfcheck.js';
+import { buildProbes, checkDomains } from './cfcheck.js';
 import { syncEnabledTrackers } from './clients.js';
 import { HOSTS_FILE, applyToHostsFile, dedupeDomains, findConflicts, writeOutputs } from './hosts.js';
 import { reloadAfterApply } from './reload.js';
 import { runSpeedTest } from './speedtest.js';
 import {
   applyCheckResults,
+  effectiveCf,
   getSettings,
   getState,
   mergeTrackers,
@@ -19,25 +20,22 @@ import {
 import { parseProxy } from './transport.js';
 
 /**
- * 根据检测结果决定哪些域名进入 hosts（已完全移除预设逻辑）：
- * - auto：只有实时检测确认托管在 CF 的域名才写入，未知/非 CF 跳过
- * - off：不做判断，全部启用域名都写入
+ * 写入范围固定为「确认托管在 CF」或「手动指定为 CF」的启用域名，
+ * 不再提供其它判定模式。
  */
-export function selectDomains(domains, mode) {
+export function selectDomains(domains) {
   const included = [];
   const skipped = [];
   for (const entry of domains) {
     if (!entry.enabled) continue;
-    const ok = mode === 'off' ? true : entry.check?.isCf === true;
-    (ok ? included : skipped).push(entry);
+    (effectiveCf(entry) === true ? included : skipped).push(entry);
   }
   return { included, skipped };
 }
 
 export function currentSelection() {
-  const settings = getSettings();
   const state = getState();
-  return { ...selectDomains(state.domains, settings.cfCheck.mode), mode: settings.cfCheck.mode, ip: state.bestIp };
+  return { ...selectDomains(state.domains), ip: state.bestIp };
 }
 
 function resolveProxy(settings) {
@@ -128,9 +126,12 @@ export async function runPipeline(params, ctx) {
         `待检测 ${targets.length} 个，跳过已检测 ${reused} 个`,
     );
     if (targets.length) {
+      const probes = buildProbes(targets);
+      const probeCount = Object.keys(probes).length;
+      if (probeCount) ctx.log(`🧷 其中 ${probeCount} 个域名在检测无结论时会额外用带 passkey 的 tracker 地址复测一次`);
       const results = await checkDomains(
         targets.map((entry) => entry.domain),
-        { ...settings.cfCheck, proxy, checkFallback: Boolean(proxy) },
+        { ...settings.cfCheck, proxy, checkFallback: Boolean(proxy), probes },
         ctx,
       );
       applyCheckResults(results);
@@ -144,7 +145,7 @@ export async function runPipeline(params, ctx) {
     ctx.log('⏭️ 跳过托管检测，按已有检测结果筛选');
   }
 
-  const { included, skipped } = selectDomains(getState().domains, settings.cfCheck.mode);
+  const { included, skipped } = selectDomains(getState().domains);
   const domainList = included.map((entry) => entry.domain);
   ctx.log(
     `📝 命中 ${domainList.length} 个域名写入 hosts，跳过 ${skipped.length} 个` +

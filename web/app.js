@@ -131,7 +131,7 @@ function renderOverview() {
     : '尚未测速';
   $('#stat-speed').textContent = best?.speed != null ? Number(best.speed).toFixed(2) : '--';
   $('#stat-domains').textContent = String(selection.included);
-  $('#stat-domains-foot').textContent = `启用 ${stats.enabled} / 共 ${stats.domains} 条，跳过 ${selection.skipped} 条（${selection.mode}）`;
+  $('#stat-domains-foot').textContent = `启用 ${stats.enabled} / 共 ${stats.domains} 条，跳过 ${selection.skipped} 条`;
   $('#stat-sites').textContent = String(stats.enabled);
   $('#stat-sites-foot').textContent = `共 ${stats.domains} 条（手动 ${stats.bySource?.manual ?? 0} / tracker ${stats.bySource?.tracker ?? 0}）`;
   $('#stat-trackers').textContent = String(stats.trackerHosts ?? 0);
@@ -185,7 +185,7 @@ function renderOverview() {
     : '<tr><td colspan="6" style="color:var(--muted)">暂无记录，先执行一次一键流程</td></tr>';
 }
 
-const TASK_KEYS = ['collect', 'incremental', 'full', 'speed'];
+const TASK_KEYS = ['collect', 'incremental', 'full', 'check', 'speed'];
 
 /**
  * 任务行状态：运行中的任务显示进度，其它任务显示上一次结果；
@@ -253,6 +253,20 @@ function renderJob() {
   $('#btn-check-all').disabled = busy;
 }
 
+const LOG_PANELS = ['#log-overview', '#log-test'];
+const logSticky = new Map(LOG_PANELS.map((selector) => [selector, true]));
+
+// 默认跟随最新日志；用户往上翻时暂停跟随，滚回底部后自动恢复
+function setupLogScroll() {
+  for (const selector of LOG_PANELS) {
+    const el = $(selector);
+    if (!el) continue;
+    el.addEventListener('scroll', () => {
+      logSticky.set(selector, el.scrollHeight - el.scrollTop - el.clientHeight < 40);
+    });
+  }
+}
+
 function renderLogs() {
   const html = app.logs
     .slice(-300)
@@ -261,14 +275,15 @@ function renderLogs() {
         `<span class="log-line ${line.level ?? 'info'}"><span class="log-time">${fmtTime(line.t)}</span>${escapeHtml(line.message)}</span>`,
     )
     .join('');
-  for (const selector of ['#log-overview', '#log-test']) {
+  for (const selector of LOG_PANELS) {
     const el = $(selector);
     if (!el) continue;
-    const stuck = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
     el.innerHTML = html;
-    if (stuck) el.scrollTop = el.scrollHeight;
+    if (logSticky.get(selector) !== false) el.scrollTop = el.scrollHeight;
   }
 }
+
+setupLogScroll();
 
 /* ------------------------------ 测速结果 ------------------------------ */
 
@@ -297,13 +312,19 @@ function renderResults() {
 
 /* ------------------------------ 域名列表 ------------------------------ */
 
+function effectiveCf(entry) {
+  if (entry.manual === 'cf') return true;
+  if (entry.manual === 'non-cf') return false;
+  if (entry.manual === 'unknown') return null;
+  return entry.check?.isCf ?? null;
+}
+
 function domainStatus(entry) {
-  const mode = app.overview?.settings.cfCheck.mode ?? 'auto';
   if (!entry.enabled) return { hit: false, text: '已禁用' };
-  if (mode === 'off') return { hit: true, text: '全部写入' };
-  if (entry.check?.isCf === true) return { hit: true, text: 'CF' };
-  if (entry.check?.isCf === false) return { hit: false, text: '非 CF' };
-  return { hit: false, text: '待检测' };
+  const cf = effectiveCf(entry);
+  if (cf === true) return { hit: true, text: entry.manual === 'cf' ? '手动 CF' : 'CF' };
+  if (cf === false) return { hit: false, text: entry.manual === 'non-cf' ? '手动 非 CF' : '非 CF' };
+  return { hit: false, text: entry.manual === 'unknown' ? '手动 未检测' : '待检测' };
 }
 
 function filteredDomains() {
@@ -312,9 +333,9 @@ function filteredDomains() {
   return app.domains.filter((entry) => {
     if (keyword && !entry.domain.includes(keyword) && !String(entry.group ?? '').toLowerCase().includes(keyword)) return false;
     if (filter === 'enabled' && !entry.enabled) return false;
-    if (filter === 'cf' && entry.check?.isCf !== true) return false;
-    if (filter === 'non-cf' && entry.check?.isCf !== false) return false;
-    if (filter === 'unknown' && !(entry.check?.checkedAt && entry.check?.isCf === null)) return false;
+    if (filter === 'cf' && effectiveCf(entry) !== true) return false;
+    if (filter === 'non-cf' && effectiveCf(entry) !== false) return false;
+    if (filter === 'unknown' && effectiveCf(entry) !== null) return false;
     if (filter === 'manual' && entry.source !== 'manual') return false;
     if (filter === 'tracker' && entry.source !== 'tracker') return false;
     return true;
@@ -349,6 +370,14 @@ function renderDomains() {
             <td>${entry.kind === 'tracker' ? 'tracker' : '站点'}</td>
             <td>${escapeHtml(entry.group ?? '')}</td>
             <td>${checkBadge(entry)}</td>
+            <td>
+              <select data-manual class="mini-select">
+                <option value="auto"${entry.manual ? '' : ' selected'}>自动</option>
+                <option value="cf"${entry.manual === 'cf' ? ' selected' : ''}>CF</option>
+                <option value="non-cf"${entry.manual === 'non-cf' ? ' selected' : ''}>非 CF</option>
+                <option value="unknown"${entry.manual === 'unknown' ? ' selected' : ''}>未检测</option>
+              </select>
+            </td>
             <td>${status.hit ? `<span class="badge is-hit">${status.text}</span>` : `<span class="badge is-skip">${status.text}</span>`}</td>
             <td>
               <button class="btn tiny ghost" data-action="check">检测</button>
@@ -357,7 +386,7 @@ function renderDomains() {
           </tr>`;
         })
         .join('')
-    : '<tr><td colspan="8" style="color:var(--muted)">没有匹配的域名</td></tr>';
+    : '<tr><td colspan="9" style="color:var(--muted)">没有匹配的域名</td></tr>';
 
   const stats = app.overview?.stats;
   $('#domain-meta').textContent = stats
@@ -475,7 +504,6 @@ function fillSettingsForm(settings) {
   $('#s-c-moviepilot').value = reload.containers?.moviepilot ?? '';
   $('#s-c-iyuu').value = reload.containers?.iyuu ?? '';
 
-  $('#s-mode').value = settings.cfCheck.mode === 'off' ? 'off' : 'auto';
   $('#s-timeoutMs').value = settings.cfCheck.timeoutMs;
   $('#s-retries').value = settings.cfCheck.retries;
   $('#s-concurrency').value = settings.cfCheck.concurrency;
@@ -509,7 +537,6 @@ function collectSettingsForm() {
       },
     },
     cfCheck: {
-      mode: $('#s-mode').value,
       timeoutMs: Number($('#s-timeoutMs').value) || 8000,
       retries: Number($('#s-retries').value) || 2,
       concurrency: Number($('#s-concurrency').value) || 8,
@@ -631,6 +658,10 @@ const TASKS = {
         method: 'POST',
         body: { task: 'speed', mode: 'incremental', flags: SPEED_FLAGS, test: collectTestForm() },
       }),
+  },
+  check: {
+    label: '检测托管状态',
+    run: () => api('/api/domains/check', { method: 'POST', body: {} }),
   },
 };
 
@@ -778,6 +809,24 @@ $('#domain-table').addEventListener('change', async (event) => {
     if (entry) entry.enabled = input.checked;
     renderDomains();
     await loadOverview();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('#domain-table').addEventListener('change', async (event) => {
+  const select = event.target.closest('select[data-manual]');
+  if (!select) return;
+  const domain = select.closest('tr')?.dataset.domain;
+  if (!domain) return;
+  const manual = select.value === 'auto' ? null : select.value;
+  try {
+    await api('/api/domains', { method: 'PATCH', body: { domains: [domain], manual } });
+    const entry = app.domains.find((item) => item.domain === domain);
+    if (entry) entry.manual = manual;
+    renderDomains();
+    await loadOverview();
+    toast(`已把 ${domain} 指定为${manual === 'cf' ? ' CF' : manual === 'non-cf' ? '非 CF' : manual === 'unknown' ? '未检测' : '自动判定'}`, 'ok');
   } catch (error) {
     toast(error.message, 'error');
   }
