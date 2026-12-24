@@ -34,11 +34,12 @@ Cloudflare 网段 → 测速 → 最优 IP ────────────�
 ```yaml
 services:
   cfst-opt:
-    build:
-      context: .
-      args:
-        NODE_IMAGE: ${NODE_IMAGE:-docker.m.daocloud.io/library/node:22-alpine}
-    image: cfst-opt:latest
+    # 预构建镜像，自动包含 amd64 / arm64
+    image: ghcr.io/vanchkong/cloudflare:latest
+    # image: ghcr.nju.edu.cn/vanchkong/cloudflare:latest # 国内镜像
+    # 需要本地源码构建时取消注释：
+    # build:
+    #   context: .
     container_name: cfst-opt
     restart: unless-stopped
     network_mode: host
@@ -57,15 +58,19 @@ services:
 ```
 
 ```bash
-docker compose up -d --build
+docker compose pull          # 拉取对应架构的镜像（amd64/arm64 自动匹配）
+docker compose up -d
 # 打开 http://<机器IP>:9101
 ```
 
-基础镜像默认走 DaoCloud 加速源；海外网络可覆盖：
+镜像由 GitHub Actions 自动构建发布：
 
-```bash
-NODE_IMAGE=node:22-alpine docker compose build
-```
+- `main` 分支推送 → `latest` + `main` + `sha-xxxx`
+- 打 `v*` 标签（如 `v1.2.0`）→ 额外生成 `1.2.0`、`1.2`
+- 多架构：`linux/amd64`、`linux/arm64`（QEMU + buildx，带 gha 层缓存）
+- 想用本地源码构建：`docker compose build --build-arg NODE_IMAGE=docker.m.daocloud.io/library/node:22-alpine`
+
+> 如果 Packages 页面显示 private，在 GitHub 仓库 → Packages → 该镜像 → Settings 里改为 Public；或部署前先 `docker login ghcr.io`。
 
 首次使用：
 
@@ -80,7 +85,7 @@ NODE_IMAGE=node:22-alpine docker compose build
 
 ### 容器是怎么修改宿主机 hosts 的
 
-容器把宿主 hosts 挂载为 `/host/hosts`，只维护带标记的**受管区块**：
+容器把宿主 hosts 挂载为 `/hosts`，只维护带标记的**受管区块**：
 
 ```
 # >>> cfst-opt:managed ip=104.19.145.162 domains=2 at=...

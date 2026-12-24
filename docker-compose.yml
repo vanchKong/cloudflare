@@ -1,7 +1,10 @@
 services:
   cfst-opt:
-    build: .
-    image: cfst-opt:latest
+    # 预构建镜像（GitHub Actions 自动发布，含 amd64 / arm64）
+    image: ghcr.io/vanchkong/cloudflare:latest
+    # 想用本地源码构建时，取消下面两行注释；或直接 docker compose build
+    # build:
+    #   context: .
     container_name: cfst-opt
     restart: unless-stopped
 

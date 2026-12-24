@@ -1,7 +1,10 @@
 .git
+.github
 .gitignore
 .DS_Store
 data
+.screenshots
+.trae-html-share-packages
 node_modules
 npm-debug.log*
 *.log
